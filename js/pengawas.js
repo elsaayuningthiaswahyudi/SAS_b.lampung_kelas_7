@@ -1,0 +1,429 @@
+// Panel Pengawas / Guru Controller
+(function () {
+  const STORAGE_SUBMISSIONS_KEY = "sas_lampung_submissions";
+  const STORAGE_CONFIG_KEY = "sas_lampung_config";
+  const SESSION_AUTH_KEY = "sas_pengawas_auth";
+  const PROCTOR_PIN_HASH = "7ecd877ee832f0dd6af73c1b9066cf494b2e3aec33bdaeaee040f7570d5d5039";
+
+  let submissions = [];
+
+  const pinGate = document.getElementById("pinGate");
+  const dashboardContent = document.getElementById("dashboardContent");
+  const pinForm = document.getElementById("pinForm");
+  const pinInput = document.getElementById("pinInput");
+  const btnTogglePin = document.getElementById("btnTogglePin");
+  const pinError = document.getElementById("pinError");
+  const btnLockPanel = document.getElementById("btnLockPanel");
+
+  const kpiTotal = document.getElementById("kpiTotal");
+  const kpiAvg = document.getElementById("kpiAvg");
+  const kpiAuto = document.getElementById("kpiAuto");
+  const submissionsBody = document.getElementById("submissionsBody");
+
+  const configForm = document.getElementById("configForm");
+  const cfgAccessCode = document.getElementById("cfgAccessCode");
+  const cfgDuration = document.getElementById("cfgDuration");
+  const cfgShowScore = document.getElementById("cfgShowScore");
+  const cfgSavedMsg = document.getElementById("cfgSavedMsg");
+
+  const btnRefreshData = document.getElementById("btnRefreshData");
+  const btnExportCsv = document.getElementById("btnExportCsv");
+  const btnClearData = document.getElementById("btnClearData");
+  const btnToggleBank = document.getElementById("btnToggleBank");
+  const questionBankList = document.getElementById("questionBankList");
+
+  const detailModal = document.getElementById("detailModal");
+  const detailTitle = document.getElementById("detailTitle");
+  const detailSubtitle = document.getElementById("detailSubtitle");
+  const detailLogs = document.getElementById("detailLogs");
+  const detailSnapshots = document.getElementById("detailSnapshots");
+  const btnCloseDetail = document.getElementById("btnCloseDetail");
+
+  async function loadConfig() {
+    let cfg = {
+      accessCode: window.EXAM_METADATA?.defaultAccessCode || "SASLAMPUNG7",
+      durationMinutes: window.EXAM_METADATA?.durationMinutes || 90,
+      showScoreToStudent: true
+    };
+    try {
+      const local = JSON.parse(localStorage.getItem(STORAGE_CONFIG_KEY) || "null");
+      if (local) Object.assign(cfg, local);
+    } catch (_) {}
+
+    if (location.protocol.startsWith("http")) {
+      try {
+        const res = await fetch("/api/config", { cache: "no-store" });
+        if (res.ok) Object.assign(cfg, await res.json());
+      } catch (_) {}
+    }
+
+    cfgAccessCode.value = cfg.accessCode;
+    cfgDuration.value = cfg.durationMinutes;
+    cfgShowScore.value = String(cfg.showScoreToStudent !== false);
+  }
+
+  configForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const cfg = {
+      accessCode: cfgAccessCode.value.trim().toUpperCase() || "SASLAMPUNG7",
+      durationMinutes: Math.max(5, parseInt(cfgDuration.value, 10) || 90),
+      showScoreToStudent: cfgShowScore.value === "true"
+    };
+    localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(cfg));
+    if (location.protocol.startsWith("http")) {
+      try {
+        await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(cfg)
+        });
+      } catch (_) {}
+    }
+    cfgSavedMsg.classList.remove("hidden");
+    setTimeout(() => cfgSavedMsg.classList.add("hidden"), 2500);
+  });
+
+  async function loadSubmissions() {
+    const mergedMap = new Map();
+    try {
+      const localList = JSON.parse(localStorage.getItem(STORAGE_SUBMISSIONS_KEY) || "[]");
+      if (Array.isArray(localList)) {
+        localList.forEach((s) => mergedMap.set(s.id, s));
+      }
+    } catch (_) {}
+
+    if (location.protocol.startsWith("http")) {
+      try {
+        const res = await fetch("/api/submissions", { cache: "no-store" });
+        if (res.ok) {
+          const serverList = await res.json();
+          if (Array.isArray(serverList)) {
+            serverList.forEach((s) => mergedMap.set(s.id, s));
+          }
+        }
+      } catch (_) {}
+    }
+
+    submissions = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
+    );
+    renderSubmissions();
+  }
+
+  function renderSubmissions() {
+    kpiTotal.textContent = String(submissions.length);
+    if (submissions.length === 0) {
+      kpiAvg.textContent = "0";
+      kpiAuto.textContent = "0";
+      submissionsBody.innerHTML = `<tr><td colspan="9" style="text-align:center; color: var(--slate-500); padding: 24px;">Belum ada peserta yang mengumpulkan jawaban.</td></tr>`;
+      return;
+    }
+
+    const avg = submissions.reduce((acc, s) => acc + (Number(s.score) || 0), 0) / submissions.length;
+    const auto3 = submissions.filter((s) => s.autoSubmitted && (s.exitViolationCount || 0) >= 3).length;
+    kpiAvg.textContent = avg.toFixed(1);
+    kpiAuto.textContent = String(auto3);
+
+    submissionsBody.innerHTML = "";
+    submissions.forEach((s, idx) => {
+      const tr = document.createElement("tr");
+      const vCount = s.exitViolationCount || 0;
+      const vBadge =
+        vCount === 0
+          ? `<span class="badge badge-ok">0/3 Aman</span>`
+          : vCount < 3
+          ? `<span class="badge badge-warn">${vCount}/3 Peringatan</span>`
+          : `<span class="badge badge-bad">3/3 Curang</span>`;
+
+      const statusBadge = s.autoSubmitted
+        ? `<span class="badge badge-bad">${vCount >= 3 ? "Auto-Submit (3x)" : "Waktu Habis"}</span>`
+        : `<span class="badge badge-ok">Normal</span>`;
+
+      const timeStr = new Date(s.submittedAt).toLocaleString("id-ID", {
+        dateStyle: "short",
+        timeStyle: "medium"
+      });
+
+      tr.innerHTML = `
+        <td>${idx + 1}</td>
+        <td><strong>${escapeHtml(s.studentName)}</strong></td>
+        <td>${escapeHtml(s.studentClass)}</td>
+        <td><strong style="color: var(--primary); font-size:1rem;">${s.score}</strong></td>
+        <td>${s.correctCount} / ${s.totalQuestions || 50}</td>
+        <td>${vBadge}</td>
+        <td>${statusBadge}</td>
+        <td>${timeStr}</td>
+        <td><button type="button" class="btn btn-outline btn-sm btn-detail">📷 Foto (${(s.snapshots || []).length}) &amp; Log</button></td>
+      `;
+      tr.querySelector(".btn-detail").addEventListener("click", () => openDetailModal(s));
+      submissionsBody.appendChild(tr);
+    });
+  }
+
+  function openDetailModal(s) {
+    detailTitle.textContent = `${s.studentName} — Kelas ${s.studentClass}`;
+    detailSubtitle.textContent = `Skor: ${s.score} (${s.correctCount}/50 benar) • ${s.submitReason || ""}`;
+
+    const violations = s.violations || [];
+    if (violations.length === 0) {
+      detailLogs.innerHTML = `<div class="alert-box alert-success"><span>✅</span><span>Tidak ada pelanggaran atau gangguan kamera yang tercatat.</span></div>`;
+    } else {
+      detailLogs.innerHTML = `
+        <ul style="padding-left: 18px; color: #991b1b; font-size: 0.9rem;">
+          ${violations
+            .map(
+              (v) =>
+                `<li><strong>[${new Date(v.timestamp).toLocaleTimeString("id-ID")}]</strong> ${
+                  v.type === "exit" ? `Pelanggaran Keluar #${v.strike}` : "Peringatan Kamera"
+                }: ${escapeHtml(v.reason)}</li>`
+            )
+            .join("")}
+        </ul>
+      `;
+    }
+
+    const snaps = s.snapshots || [];
+    if (snaps.length === 0) {
+      detailSnapshots.innerHTML = `<p style="color: var(--slate-500); font-size: 0.9rem;">Tidak ada tangkapan kamera tersimpan.</p>`;
+    } else {
+      detailSnapshots.innerHTML = snaps
+        .map(
+          (snap) => `
+          <div class="snap-item">
+            <img src="${snap.image}" alt="Snapshot ${escapeHtml(snap.tag)}" />
+            <div class="cap">${escapeHtml(snap.tag)} • ${new Date(snap.time).toLocaleTimeString("id-ID")}</div>
+          </div>`
+        )
+        .join("");
+    }
+
+    detailModal.classList.remove("hidden");
+  }
+
+  btnCloseDetail.addEventListener("click", () => detailModal.classList.add("hidden"));
+  btnRefreshData.addEventListener("click", loadSubmissions);
+
+  btnExportCsv.addEventListener("click", () => {
+    if (submissions.length === 0) {
+      alert("Belum ada data untuk diekspor.");
+      return;
+    }
+    const headers = [
+      "No",
+      "Nama Siswa",
+      "Kelas",
+      "Skor",
+      "Benar",
+      "Terjawab",
+      "Pelanggaran Keluar",
+      "Auto Submit",
+      "Alasan Submit",
+      "Waktu Selesai"
+    ];
+    const rows = submissions.map((s, i) => [
+      i + 1,
+      `"${(s.studentName || "").replace(/"/g, '""')}"`,
+      `"${(s.studentClass || "").replace(/"/g, '""')}"`,
+      s.score,
+      s.correctCount,
+      s.answeredCount,
+      s.exitViolationCount || 0,
+      s.autoSubmitted ? "Ya" : "Tidak",
+      `"${(s.submitReason || "").replace(/"/g, '""')}"`,
+      `"${new Date(s.submittedAt).toLocaleString("id-ID")}"`
+    ]);
+    const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Rekap_SAS_Bahasa_Lampung_Kelas7_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  btnClearData.addEventListener("click", async () => {
+    if (!confirm("Yakin ingin menghapus seluruh data hasil ujian peserta?")) return;
+    localStorage.removeItem(STORAGE_SUBMISSIONS_KEY);
+    if (location.protocol.startsWith("http")) {
+      try {
+        await fetch("/api/submissions", { method: "DELETE" });
+      } catch (_) {}
+    }
+    submissions = [];
+    renderSubmissions();
+  });
+
+  // Render Question Bank Preview
+  let bankBuilt = false;
+  btnToggleBank.addEventListener("click", () => {
+    questionBankList.classList.toggle("hidden");
+    if (!bankBuilt) {
+      bankBuilt = true;
+      questionBankList.innerHTML = window.EXAM_QUESTIONS.map((q) => {
+        const opts = ["A", "B", "C", "D"]
+          .map((k) => {
+            const isKey = q.answer === k;
+            return `<li style="${isKey ? "font-weight:700; color:var(--success);" : ""}">${k}. ${escapeHtml(
+              q.options[k]
+            )} ${isKey ? "✓" : ""}</li>`;
+          })
+          .join("");
+        const imgHtml = q.image
+          ? `<img src="${q.image}" alt="Soal ${q.id}" style="width:220px; border-radius:8px; border:1px solid var(--slate-200); background:#fff;" />`
+          : "";
+        return `
+          <div style="border:1px solid var(--slate-200); border-radius:12px; padding:14px; margin-bottom:12px; background: var(--slate-50);">
+            <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:flex-start;">
+              ${imgHtml}
+              <div style="flex:1; min-width:260px;">
+                <span class="q-bab-tag">${q.bab}</span>
+                <p style="font-weight:700; margin:6px 0;">${q.id}. ${escapeHtml(q.question)}</p>
+                <ul style="list-style:none; margin-bottom:8px;">${opts}</ul>
+                <p style="font-size:0.85rem; color: var(--primary-dark); background:#fff; padding:8px 10px; border-radius:8px; border:1px solid var(--slate-200);">
+                  <strong>Kunci: ${q.answer}</strong> — ${escapeHtml(q.explanation)}
+                </p>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+  });
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function sha256Hex(ascii) {
+    function rightRotate(value, amount) {
+      return (value >>> amount) | (value << (32 - amount));
+    }
+    const mathPow = Math.pow;
+    const maxWord = mathPow(2, 32);
+    let result = "";
+    const words = [];
+    const asciiBitLength = ascii.length * 8;
+    const hash = [];
+    const k = [];
+    let primeCounter = 0;
+    const isComposite = {};
+    for (let candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+        hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+        k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+      }
+    }
+    ascii += "\x80";
+    while ((ascii.length % 64) - 56) ascii += "\x00";
+    for (let i = 0; i < ascii.length; i++) {
+      const j = ascii.charCodeAt(i);
+      words[i >> 2] |= j << (((3 - i) % 4) * 8);
+    }
+    words[words.length] = (asciiBitLength / maxWord) | 0;
+    words[words.length] = asciiBitLength;
+    for (let j = 0; j < words.length; ) {
+      const w = words.slice(j, (j += 16));
+      const oldHash = hash.slice(0);
+      for (let i = 0; i < 64; i++) {
+        const w15 = w[i - 15], w2 = w[i - 2];
+        const a = hash[0], e = hash[4];
+        const temp1 =
+          hash[7] +
+          (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+          ((e & hash[5]) ^ (~e & hash[6])) +
+          k[i] +
+          (w[i] =
+            i < 16
+              ? w[i]
+              : (w[i - 16] +
+                  (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                  w[i - 7] +
+                  (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+                0);
+        const temp2 =
+          (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+          ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+        hash.unshift((temp1 + temp2) | 0);
+        hash[4] = (hash[4] + temp1) | 0;
+        hash.pop();
+      }
+      for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+    }
+    for (let i = 0; i < 8; i++) {
+      for (let j = 3; j + 1; j--) {
+        const b = (hash[i] >> (j * 8)) & 255;
+        result += (b < 16 ? "0" : "") + b.toString(16);
+      }
+    }
+    return result;
+  }
+
+  async function verifyPin(rawPin) {
+    const pin = String(rawPin || "").trim().toUpperCase();
+    if (location.protocol.startsWith("http")) {
+      try {
+        const res = await fetch("/api/verify-pin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          return Boolean(data.valid);
+        }
+      } catch (_) {}
+    }
+    return sha256Hex(pin) === PROCTOR_PIN_HASH;
+  }
+
+  function unlockDashboard() {
+    sessionStorage.setItem(SESSION_AUTH_KEY, "1");
+    pinGate.classList.add("hidden");
+    dashboardContent.classList.remove("hidden");
+    pinError.classList.add("hidden");
+    loadConfig();
+    loadSubmissions();
+  }
+
+  function lockDashboard() {
+    sessionStorage.removeItem(SESSION_AUTH_KEY);
+    dashboardContent.classList.add("hidden");
+    pinGate.classList.remove("hidden");
+    pinForm.reset();
+    pinInput.focus();
+  }
+
+  pinForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    pinError.classList.add("hidden");
+    const ok = await verifyPin(pinInput.value);
+    if (ok) {
+      unlockDashboard();
+    } else {
+      pinError.textContent = "PIN Pengawas salah. Silakan coba lagi.";
+      pinError.classList.remove("hidden");
+      pinInput.select();
+    }
+  });
+
+  if (btnTogglePin) {
+    btnTogglePin.addEventListener("click", () => {
+      const isPwd = pinInput.type === "password";
+      pinInput.type = isPwd ? "text" : "password";
+      btnTogglePin.textContent = isPwd ? "🙈" : "👁️";
+      pinInput.focus();
+    });
+  }
+
+  btnLockPanel.addEventListener("click", lockDashboard);
+
+  if (sessionStorage.getItem(SESSION_AUTH_KEY) === "1") {
+    unlockDashboard();
+  }
+})();

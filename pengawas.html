@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Panel Pengawas — SAS Bahasa Lampung Kelas 7</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="tapis-bar"></div>
+
+  <div id="pinGate" class="login-shell" style="max-width: 460px; margin-top: 48px;">
+    <div class="card">
+      <div style="text-align: center; margin-bottom: 16px;">
+        <div style="font-size: 2.2rem; margin-bottom: 6px;">🛡️</div>
+        <h1 style="font-size: 1.35rem; font-weight: 800; color: var(--primary);">Akses Panel Pengawas / Guru</h1>
+        <p style="font-size: 0.88rem; color: var(--slate-500); margin-top: 4px;">
+          Masukkan PIN pengawas untuk membuka rekap nilai, bukti kamera, dan pengaturan ujian.
+        </p>
+      </div>
+
+      <div id="pinError" class="alert-box alert-danger hidden"></div>
+
+      <form id="pinForm" autocomplete="off">
+        <div class="form-group">
+          <label for="pinInput">PIN Pengawas</label>
+          <div style="display: flex; gap: 8px;">
+            <input type="password" id="pinInput" class="form-control" placeholder="Masukkan PIN Pengawas" required autofocus style="flex: 1;" />
+            <button type="button" id="btnTogglePin" class="btn btn-outline btn-sm" title="Tampilkan/Sembunyikan PIN" style="min-width: 44px;">👁️</button>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary" style="width: 100%; padding: 12px;">
+          🔓 Masuk Panel Pengawas
+        </button>
+      </form>
+
+      <div style="text-align: center; margin-top: 14px;">
+        <a href="index.html" class="btn btn-outline btn-sm" style="width: 100%;">← Kembali ke Halaman Ujian Siswa</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="dashboardContent" class="dash-shell hidden">
+    <div class="hero-banner">
+      <div>
+        <span class="hero-badge">PANEL PENGAWAS &amp; GURU</span>
+        <h1>Monitoring SAS Bahasa Lampung Kelas 7</h1>
+        <p>Rekap Nilai, Bukti Kamera Pengawas, Riwayat Pelanggaran, Pengaturan Kode Masuk &amp; Bank Soal</p>
+      </div>
+      <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <a href="index.html" class="btn btn-outline btn-sm" style="background: rgba(255,255,255,0.14); color:#fff; border-color: rgba(255,255,255,0.4);">
+          📝 Halaman Ujian Siswa
+        </a>
+        <button type="button" id="btnRefreshData" class="btn btn-gold btn-sm">🔄 Muat Ulang</button>
+        <button type="button" id="btnLockPanel" class="btn btn-danger btn-sm">🔒 Kunci Panel</button>
+      </div>
+    </div>
+
+    <!-- KPI Row -->
+    <div class="stats-row" style="margin-bottom: 22px;">
+      <div class="stat-box" style="background:#fff;">
+        <div id="kpiTotal" class="val">0</div>
+        <div class="key">Total Peserta Mengumpulkan</div>
+      </div>
+      <div class="stat-box" style="background:#fff;">
+        <div id="kpiAvg" class="val">0</div>
+        <div class="key">Rata-rata Skor (Maks 100)</div>
+      </div>
+      <div class="stat-box" style="background:#fff;">
+        <div id="kpiAuto" class="val" style="color: var(--danger);">0</div>
+        <div class="key">Auto-Submit (3x Pelanggaran)</div>
+      </div>
+    </div>
+
+    <!-- Config Card -->
+    <div class="card" style="margin-bottom: 22px;">
+      <h2 class="card-title">⚙️ Pengaturan Ujian</h2>
+      <form id="configForm" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; align-items: end;">
+        <div class="form-group" style="margin:0;">
+          <label for="cfgAccessCode">Kode Masuk Ujian</label>
+          <input type="text" id="cfgAccessCode" class="form-control" value="SASLAMPUNG7" required />
+        </div>
+        <div class="form-group" style="margin:0;">
+          <label for="cfgDuration">Durasi (Menit)</label>
+          <input type="number" id="cfgDuration" class="form-control" min="5" max="240" value="90" required />
+        </div>
+        <div class="form-group" style="margin:0;">
+          <label for="cfgShowScore">Tampilkan Skor ke Siswa</label>
+          <select id="cfgShowScore" class="form-control">
+            <option value="true">Ya, tampilkan setelah kirim</option>
+            <option value="false">Sembunyikan (hanya bukti kirim)</option>
+          </select>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button type="submit" class="btn btn-primary" style="flex:1;">💾 Simpan Pengaturan</button>
+        </div>
+      </form>
+      <div id="cfgSavedMsg" class="alert-box alert-success hidden" style="margin-top: 12px; margin-bottom: 0;">
+        <span>✅</span><span>Pengaturan berhasil disimpan!</span>
+      </div>
+    </div>
+
+    <!-- Submissions Table -->
+    <div class="card" style="margin-bottom: 22px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:14px;">
+        <h2 class="card-title" style="margin:0;">📊 Hasil Ujian &amp; Rekaman Anti-Curang</h2>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" id="btnExportCsv" class="btn btn-success btn-sm">📥 Unduh CSV (Excel)</button>
+          <button type="button" id="btnClearData" class="btn btn-danger btn-sm">🗑️ Hapus Semua Data</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>No</th>
+              <th>Nama Siswa</th>
+              <th>Kelas</th>
+              <th>Skor</th>
+              <th>Benar</th>
+              <th>Pelanggaran</th>
+              <th>Status Kirim</th>
+              <th>Waktu Selesai</th>
+              <th>Bukti Kamera &amp; Log</th>
+            </tr>
+          </thead>
+          <tbody id="submissionsBody">
+            <tr><td colspan="9" style="text-align:center; color: var(--slate-500);">Belum ada data peserta.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Question Bank Preview -->
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+        <h2 class="card-title" style="margin:0;">📚 Bank Soal (50 Soal + Kunci &amp; Pembahasan)</h2>
+        <button type="button" id="btnToggleBank" class="btn btn-outline btn-sm">👁️ Tampilkan / Sembunyikan Bank Soal</button>
+      </div>
+      <div id="questionBankList" class="hidden"></div>
+    </div>
+  </div>
+
+  <!-- Detail Modal (Snapshots & Violation Log) -->
+  <div id="detailModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width: 780px; max-height: 90vh; display: flex; flex-direction: column;">
+      <div style="background: var(--primary); color: #fff; padding: 16px 22px; display:flex; justify-content:space-between; align-items:center;">
+        <div>
+          <h3 id="detailTitle" style="font-size: 1.15rem; font-weight: 800;">Detail Pengawasan Peserta</h3>
+          <p id="detailSubtitle" style="font-size: 0.84rem; opacity: 0.9;"></p>
+        </div>
+        <button type="button" id="btnCloseDetail" class="btn btn-sm" style="background: rgba(255,255,255,0.2); color:#fff;">✕ Tutup</button>
+      </div>
+      <div class="modal-body" style="overflow-y: auto;">
+        <h4 style="color: var(--primary); margin-bottom: 8px;">🚨 Riwayat Pelanggaran &amp; Aktivitas</h4>
+        <div id="detailLogs" style="margin-bottom: 18px;"></div>
+
+        <h4 style="color: var(--primary); margin-bottom: 8px;">📷 Tangkapan Kamera Pengawas</h4>
+        <div id="detailSnapshots" class="snap-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/questions.js?v=2"></script>
+  <script src="js/pengawas.js?v=2"></script>
+</body>
+</html>

@@ -1,0 +1,607 @@
+// Main Student Exam Application Controller
+(function () {
+  const STORAGE_SUBMISSIONS_KEY = "sas_lampung_submissions";
+  const STORAGE_CONFIG_KEY = "sas_lampung_config";
+  const STORAGE_SESSION_KEY = "sas_lampung_active_session";
+
+  const state = {
+    studentName: "",
+    studentClass: "",
+    accessCode: "",
+    currentIndex: 0,
+    answers: {}, // { questionId: "A"|"B"|"C"|"D" }
+    flagged: {}, // { questionId: true }
+    remainingSeconds: (window.EXAM_METADATA?.durationMinutes || 90) * 60,
+    timerInterval: null,
+    submitted: false,
+    startedAt: null,
+    config: {
+      accessCode: window.EXAM_METADATA?.defaultAccessCode || "SASLAMPUNG7",
+      durationMinutes: window.EXAM_METADATA?.durationMinutes || 90,
+      showScoreToStudent: true
+    }
+  };
+
+  // DOM References
+  const loginScreen = document.getElementById("loginScreen");
+  const examScreen = document.getElementById("examScreen");
+  const resultScreen = document.getElementById("resultScreen");
+
+  const loginForm = document.getElementById("loginForm");
+  const studentNameInput = document.getElementById("studentName");
+  const studentClassSelect = document.getElementById("studentClass");
+  const accessCodeInput = document.getElementById("accessCode");
+  const loginError = document.getElementById("loginError");
+
+  const loginCameraVideo = document.getElementById("loginCameraVideo");
+  const loginCamPlaceholder = document.getElementById("loginCamPlaceholder");
+  const loginCamBadge = document.getElementById("loginCamBadge");
+  const cameraMsg = document.getElementById("cameraMsg");
+  const btnEnableCamera = document.getElementById("btnEnableCamera");
+  const btnTestAlarm = document.getElementById("btnTestAlarm");
+
+  const topStudentName = document.getElementById("topStudentName");
+  const topStudentClass = document.getElementById("topStudentClass");
+  const avatarInitial = document.getElementById("avatarInitial");
+  const timerPill = document.getElementById("timerPill");
+  const timerText = document.getElementById("timerText");
+  const strikePill = document.getElementById("strikePill");
+  const strikeCountText = document.getElementById("strikeCountText");
+
+  const qNumberTitle = document.getElementById("qNumberTitle");
+  const qBabBadge = document.getElementById("qBabBadge");
+  const btnFlagQuestion = document.getElementById("btnFlagQuestion");
+  const passageContainer = document.getElementById("passageContainer");
+  const questionImageWrap = document.getElementById("questionImageWrap");
+  const questionImage = document.getElementById("questionImage");
+  const questionText = document.getElementById("questionText");
+  const optionsContainer = document.getElementById("optionsContainer");
+  const btnPrevQ = document.getElementById("btnPrevQ");
+  const btnNextQ = document.getElementById("btnNextQ");
+  const progressSummary = document.getElementById("progressSummary");
+
+  const examCameraVideo = document.getElementById("examCameraVideo");
+  const examVideoWrap = document.getElementById("examVideoWrap");
+  const examCamStatus = document.getElementById("examCamStatus");
+  const examCamDot = document.getElementById("examCamDot");
+  const liveSnapCount = document.getElementById("liveSnapCount");
+  const questionNavGrid = document.getElementById("questionNavGrid");
+  const navAnsweredBadge = document.getElementById("navAnsweredBadge");
+
+  const violationModal = document.getElementById("violationModal");
+  const modalViolationTitle = document.getElementById("modalViolationTitle");
+  const modalViolationReason = document.getElementById("modalViolationReason");
+  const modalViolationWarn = document.getElementById("modalViolationWarn");
+  const btnAckViolation = document.getElementById("btnAckViolation");
+
+  const confirmSubmitModal = document.getElementById("confirmSubmitModal");
+  const confirmSubmitText = document.getElementById("confirmSubmitText");
+  const btnCancelSubmit = document.getElementById("btnCancelSubmit");
+  const btnConfirmSubmit = document.getElementById("btnConfirmSubmit");
+  const btnFinishTop = document.getElementById("btnFinishTop");
+
+  const resultStatusBadge = document.getElementById("resultStatusBadge");
+  const resultHeading = document.getElementById("resultHeading");
+  const resultSubheading = document.getElementById("resultSubheading");
+  const resultScore = document.getElementById("resultScore");
+  const resStudentInfo = document.getElementById("resStudentInfo");
+  const resCorrectCount = document.getElementById("resCorrectCount");
+  const resViolationCount = document.getElementById("resViolationCount");
+  const btnBackLogin = document.getElementById("btnBackLogin");
+
+  // Initialize Proctor
+  const proctor = new window.ExamProctor({
+    maxViolations: window.EXAM_METADATA?.maxViolations || 3,
+    onCameraStatus: (status, message) => {
+      if (status === "active") {
+        loginCamPlaceholder.classList.add("hidden");
+        loginCamBadge.classList.remove("hidden");
+        cameraMsg.className = "alert-box alert-success";
+        cameraMsg.innerHTML = `<span>✅</span><span>${message}</span>`;
+
+        examVideoWrap.classList.remove("alert-cam");
+        examCamStatus.className = "cam-status-text";
+        examCamStatus.textContent = "● " + message;
+        examCamDot.className = "dot-live";
+      } else if (status === "dark") {
+        examVideoWrap.classList.add("alert-cam");
+        examCamStatus.className = "cam-status-text warn";
+        examCamStatus.textContent = "⚠️ " + message;
+        examCamDot.className = "dot-live dot-warn";
+      } else if (status === "error") {
+        loginCamBadge.classList.add("hidden");
+        cameraMsg.className = "alert-box alert-danger";
+        cameraMsg.innerHTML = `<span>❌</span><span>${message}</span>`;
+
+        examVideoWrap.classList.add("alert-cam");
+        examCamStatus.className = "cam-status-text warn";
+        examCamStatus.textContent = "❌ " + message;
+        examCamDot.className = "dot-live dot-warn";
+      }
+    },
+    onSnapshotCaptured: () => {
+      liveSnapCount.textContent = `Snapshot: ${proctor.snapshots.length}`;
+    },
+    onViolation: (strike, maxStrikes, reason) => {
+      updateStrikeBadge(strike, maxStrikes);
+      saveActiveSession();
+
+      if (strike < maxStrikes) {
+        modalViolationTitle.textContent = `PERINGATAN PELANGGARAN ${strike}/${maxStrikes}`;
+        modalViolationReason.textContent = `Terdeteksi: ${reason}.`;
+        modalViolationWarn.innerHTML =
+          strike === maxStrikes - 1
+            ? `<span>🚨</span><span><strong>PERINGATAN TERAKHIR!</strong> 1 kali lagi Anda keluar dari aplikasi, jawaban ujian akan <strong>OTOMATIS TERKIRIM</strong>!</span>`
+            : `<span>⚠️</span><span>Alarm berbunyi otomatis. Jika pelanggaran mencapai <strong>${maxStrikes}x</strong>, jawaban Anda otomatis terkirim.</span>`;
+        violationModal.classList.remove("hidden");
+      }
+    },
+    onAutoSubmit: (reason) => {
+      violationModal.classList.add("hidden");
+      confirmSubmitModal.classList.add("hidden");
+      submitExam(true, reason);
+    }
+  });
+
+  async function loadConfig() {
+    try {
+      const localCfg = JSON.parse(localStorage.getItem(STORAGE_CONFIG_KEY) || "null");
+      if (localCfg) Object.assign(state.config, localCfg);
+    } catch (_) {}
+
+    // Try fetching live config from local server.py if running
+    if (location.protocol.startsWith("http")) {
+      try {
+        const res = await fetch("/api/config", { cache: "no-store" });
+        if (res.ok) {
+          const serverCfg = await res.json();
+          Object.assign(state.config, serverCfg);
+          localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(state.config));
+        }
+      } catch (_) {}
+    }
+  }
+
+  function showLoginError(msg) {
+    loginError.textContent = msg;
+    loginError.classList.remove("hidden");
+  }
+
+  function hideLoginError() {
+    loginError.classList.add("hidden");
+  }
+
+  function updateStrikeBadge(strike, max = 3) {
+    strikeCountText.textContent = String(strike);
+    strikePill.classList.remove("warn", "danger");
+    if (strike === 1) strikePill.classList.add("warn");
+    else if (strike >= 2) strikePill.classList.add("danger");
+  }
+
+  function saveActiveSession() {
+    if (state.submitted) return;
+    try {
+      const payload = {
+        studentName: state.studentName,
+        studentClass: state.studentClass,
+        accessCode: state.accessCode,
+        answers: state.answers,
+        flagged: state.flagged,
+        currentIndex: state.currentIndex,
+        remainingSeconds: state.remainingSeconds,
+        startedAt: state.startedAt,
+        violations: proctor.violations
+      };
+      localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(payload));
+    } catch (_) {}
+  }
+
+  function clearActiveSession() {
+    try {
+      localStorage.removeItem(STORAGE_SESSION_KEY);
+    } catch (_) {}
+  }
+
+  // Camera & Alarm Test Buttons on Login
+  btnEnableCamera.addEventListener("click", async () => {
+    window.NaturalAlarm.unlock();
+    const ok = await proctor.startCamera(loginCameraVideo);
+    if (ok) {
+      btnEnableCamera.textContent = "✅ Kamera Aktif";
+      btnEnableCamera.classList.remove("btn-gold");
+      btnEnableCamera.classList.add("btn-success");
+    }
+  });
+
+  btnTestAlarm.addEventListener("click", () => {
+    window.NaturalAlarm.playTest();
+  });
+
+  // Login Submit
+  loginForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    hideLoginError();
+    window.NaturalAlarm.unlock();
+
+    const name = studentNameInput.value.trim();
+    const cls = studentClassSelect.value.trim();
+    const code = accessCodeInput.value.trim().toUpperCase();
+    const expectedCode = (state.config.accessCode || "SASLAMPUNG7").trim().toUpperCase();
+
+    if (name.length < 2) {
+      showLoginError("Masukkan Nama Lengkap siswa terlebih dahulu.");
+      return;
+    }
+    if (!cls) {
+      showLoginError("Pilih Kelas siswa terlebih dahulu.");
+      return;
+    }
+    if (code !== expectedCode) {
+      showLoginError(`Kode masuk salah! Pastikan kode sesuai instruksi guru/pengawas.`);
+      return;
+    }
+
+    // Ensure camera is active before entering exam
+    if (!proctor.stream || !proctor.stream.active) {
+      const camOk = await proctor.startCamera(loginCameraVideo);
+      if (!camOk) {
+        showLoginError("Kamera wajib aktif sebelum memulai ujian untuk pengawasan anti-curang.");
+        return;
+      }
+    }
+
+    // Check if restoring a previous unfinished session for the same student (prevents refresh cheating)
+    let restored = null;
+    try {
+      const prev = JSON.parse(localStorage.getItem(STORAGE_SESSION_KEY) || "null");
+      if (
+        prev &&
+        prev.studentName?.toLowerCase() === name.toLowerCase() &&
+        prev.studentClass === cls
+      ) {
+        restored = prev;
+      }
+    } catch (_) {}
+
+    state.studentName = name;
+    state.studentClass = cls;
+    state.accessCode = code;
+    state.submitted = false;
+
+    if (restored) {
+      state.answers = restored.answers || {};
+      state.flagged = restored.flagged || {};
+      state.currentIndex = restored.currentIndex || 0;
+      state.remainingSeconds = restored.remainingSeconds || state.config.durationMinutes * 60;
+      state.startedAt = restored.startedAt || new Date().toISOString();
+      proctor.restoreViolations(restored.violations || []);
+    } else {
+      state.answers = {};
+      state.flagged = {};
+      state.currentIndex = 0;
+      state.remainingSeconds = (state.config.durationMinutes || 90) * 60;
+      state.startedAt = new Date().toISOString();
+      proctor.violations = [];
+      proctor.snapshots = [];
+    }
+
+    enterExamWorkspace();
+  });
+
+  async function enterExamWorkspace() {
+    loginScreen.classList.add("hidden");
+    resultScreen.classList.add("hidden");
+    examScreen.classList.remove("hidden");
+
+    topStudentName.textContent = state.studentName;
+    topStudentClass.textContent = `Kelas ${state.studentClass} • SAS Bahasa Lampung`;
+    avatarInitial.textContent = state.studentName.charAt(0).toUpperCase();
+
+    proctor.attachVideoElement(examCameraVideo);
+    updateStrikeBadge(proctor.getExitViolations().length, proctor.maxViolations);
+
+    buildNavGrid();
+    renderQuestion(state.currentIndex);
+    startTimer();
+
+    // Enter fullscreen first, then activate monitoring slightly after transition settles
+    await proctor.requestFullscreen();
+    setTimeout(() => {
+      if (!state.submitted) {
+        proctor.startMonitoring();
+      }
+    }, 550);
+  }
+
+  function buildNavGrid() {
+    questionNavGrid.innerHTML = "";
+    window.EXAM_QUESTIONS.forEach((q, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "nav-btn";
+      btn.textContent = q.id;
+      btn.addEventListener("click", () => {
+        renderQuestion(idx);
+      });
+      questionNavGrid.appendChild(btn);
+    });
+    refreshNavGrid();
+  }
+
+  function refreshNavGrid() {
+    const buttons = questionNavGrid.querySelectorAll(".nav-btn");
+    let answeredCount = 0;
+    window.EXAM_QUESTIONS.forEach((q, idx) => {
+      const btn = buttons[idx];
+      if (!btn) return;
+      btn.classList.remove("answered", "flagged", "current");
+      if (state.answers[q.id]) {
+        btn.classList.add("answered");
+        answeredCount++;
+      }
+      if (state.flagged[q.id]) {
+        btn.classList.add("flagged");
+      }
+      if (idx === state.currentIndex) {
+        btn.classList.add("current");
+      }
+    });
+    progressSummary.textContent = `Terjawab: ${answeredCount} / ${window.EXAM_QUESTIONS.length}`;
+    navAnsweredBadge.textContent = `${answeredCount}/${window.EXAM_QUESTIONS.length}`;
+  }
+
+  function renderQuestion(index) {
+    const questions = window.EXAM_QUESTIONS;
+    if (index < 0 || index >= questions.length) return;
+    state.currentIndex = index;
+    const q = questions[index];
+
+    qNumberTitle.textContent = `Soal No. ${q.id} dari ${questions.length}`;
+    qBabBadge.textContent = q.bab;
+
+    // Flag button state
+    if (state.flagged[q.id]) {
+      btnFlagQuestion.textContent = "🚩 Ditandai Ragu";
+      btnFlagQuestion.classList.add("btn-gold");
+      btnFlagQuestion.classList.remove("btn-outline");
+    } else {
+      btnFlagQuestion.textContent = "🚩 Tandai Ragu-ragu";
+      btnFlagQuestion.classList.remove("btn-gold");
+      btnFlagQuestion.classList.add("btn-outline");
+    }
+
+    // Passage for Q11-14
+    if (q.passageId && window.EXAM_PASSAGES[q.passageId]) {
+      const p = window.EXAM_PASSAGES[q.passageId];
+      passageContainer.innerHTML = `
+        <h4>${p.title}</h4>
+        ${p.lines
+          .map(
+            (l) =>
+              `<div class="passage-line"><strong>${l.speaker} :</strong><span>${l.text}</span></div>`
+          )
+          .join("")}
+      `;
+      passageContainer.classList.remove("hidden");
+    } else {
+      passageContainer.classList.add("hidden");
+      passageContainer.innerHTML = "";
+    }
+
+    // Optional question image (only displayed if question defines an image)
+    if (q.image) {
+      questionImage.src = q.image;
+      questionImage.alt = `Gambar Soal Nomor ${q.id}`;
+      questionImageWrap.classList.remove("hidden");
+    } else {
+      questionImage.removeAttribute("src");
+      questionImageWrap.classList.add("hidden");
+    }
+    questionText.textContent = `${q.id}. ${q.question}`;
+
+    // Options A-D
+    optionsContainer.innerHTML = "";
+    ["A", "B", "C", "D"].forEach((letter) => {
+      const item = document.createElement("div");
+      item.className = "option-item" + (state.answers[q.id] === letter ? " selected" : "");
+      item.innerHTML = `
+        <div class="option-letter">${letter}</div>
+        <div class="option-text">${q.options[letter]}</div>
+      `;
+      item.addEventListener("click", () => {
+        state.answers[q.id] = letter;
+        saveActiveSession();
+        renderQuestion(state.currentIndex);
+      });
+      optionsContainer.appendChild(item);
+    });
+
+    btnPrevQ.disabled = index === 0;
+    btnNextQ.textContent = index === questions.length - 1 ? "Selesai & Kirim →" : "Selanjutnya →";
+
+    refreshNavGrid();
+    saveActiveSession();
+  }
+
+  btnFlagQuestion.addEventListener("click", () => {
+    const q = window.EXAM_QUESTIONS[state.currentIndex];
+    if (state.flagged[q.id]) delete state.flagged[q.id];
+    else state.flagged[q.id] = true;
+    renderQuestion(state.currentIndex);
+  });
+
+  btnPrevQ.addEventListener("click", () => {
+    if (state.currentIndex > 0) renderQuestion(state.currentIndex - 1);
+  });
+
+  btnNextQ.addEventListener("click", () => {
+    if (state.currentIndex < window.EXAM_QUESTIONS.length - 1) {
+      renderQuestion(state.currentIndex + 1);
+    } else {
+      openConfirmSubmit();
+    }
+  });
+
+  function startTimer() {
+    if (state.timerInterval) clearInterval(state.timerInterval);
+    renderTimer();
+    state.timerInterval = window.setInterval(() => {
+      if (state.submitted) return;
+      state.remainingSeconds--;
+      if (state.remainingSeconds <= 0) {
+        state.remainingSeconds = 0;
+        renderTimer();
+        submitExam(true, "Waktu pengerjaan ujian (90 menit) telah habis");
+        return;
+      }
+      renderTimer();
+      if (state.remainingSeconds % 10 === 0) saveActiveSession();
+    }, 1000);
+  }
+
+  function renderTimer() {
+    const mins = Math.floor(state.remainingSeconds / 60);
+    const secs = state.remainingSeconds % 60;
+    timerText.textContent = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    if (state.remainingSeconds <= 300) timerPill.classList.add("low");
+    else timerPill.classList.remove("low");
+  }
+
+  // Acknowledge Violation 1 or 2 -> Stop Alarm & Re-enter Fullscreen
+  btnAckViolation.addEventListener("click", async () => {
+    window.NaturalAlarm.stopAlarm(true);
+    violationModal.classList.add("hidden");
+    await proctor.requestFullscreen();
+  });
+
+  // Manual Submit Confirmation
+  function openConfirmSubmit() {
+    const total = window.EXAM_QUESTIONS.length;
+    const answered = Object.keys(state.answers).length;
+    const unanswered = total - answered;
+    confirmSubmitText.innerHTML =
+      unanswered > 0
+        ? `Anda baru menjawab <strong>${answered} dari ${total}</strong> soal (masih ada <strong>${unanswered}</strong> soal kosong). Yakin ingin mengirim jawaban sekarang?`
+        : `Seluruh <strong>${total} soal</strong> telah terjawab. Kirim jawaban ujian Anda sekarang?`;
+    confirmSubmitModal.classList.remove("hidden");
+  }
+
+  btnFinishTop.addEventListener("click", openConfirmSubmit);
+  btnCancelSubmit.addEventListener("click", () => confirmSubmitModal.classList.add("hidden"));
+  btnConfirmSubmit.addEventListener("click", () => {
+    confirmSubmitModal.classList.add("hidden");
+    submitExam(false, "Dikirim oleh siswa");
+  });
+
+  async function submitExam(isAuto = false, submitReason = "Dikirim oleh siswa") {
+    if (state.submitted) return;
+    state.submitted = true;
+
+    if (state.timerInterval) {
+      clearInterval(state.timerInterval);
+      state.timerInterval = null;
+    }
+
+    // Final snapshot before stopping monitoring & camera
+    proctor.captureSnapshot(isAuto ? "auto-submit" : "selesai");
+    proctor.stopMonitoring();
+    proctor.exitFullscreen();
+    clearActiveSession();
+
+    // Grade all 50 questions (2 points each = max 100)
+    let correctCount = 0;
+    window.EXAM_QUESTIONS.forEach((q) => {
+      if (state.answers[q.id] === q.answer) correctCount++;
+    });
+    const score = correctCount * 2;
+    const exitViolations = proctor.getExitViolations();
+
+    const submissionRecord = {
+      id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      studentName: state.studentName,
+      studentClass: state.studentClass,
+      accessCode: state.accessCode,
+      startedAt: state.startedAt,
+      submittedAt: new Date().toISOString(),
+      durationUsedSeconds: (state.config.durationMinutes || 90) * 60 - state.remainingSeconds,
+      answeredCount: Object.keys(state.answers).length,
+      correctCount,
+      totalQuestions: window.EXAM_QUESTIONS.length,
+      score,
+      autoSubmitted: isAuto,
+      submitReason,
+      exitViolationCount: exitViolations.length,
+      violations: proctor.violations,
+      answers: state.answers,
+      snapshots: proctor.snapshots
+    };
+
+    // Save locally
+    try {
+      const existing = JSON.parse(localStorage.getItem(STORAGE_SUBMISSIONS_KEY) || "[]");
+      existing.unshift(submissionRecord);
+      localStorage.setItem(STORAGE_SUBMISSIONS_KEY, JSON.stringify(existing.slice(0, 60)));
+    } catch (_) {}
+
+    // Sync to server.py if running on HTTP
+    if (location.protocol.startsWith("http")) {
+      try {
+        await fetch("/api/submissions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(submissionRecord)
+        });
+      } catch (_) {}
+    }
+
+    // Release camera after saving
+    proctor.stopCamera();
+
+    // Show Result Screen
+    examScreen.classList.add("hidden");
+    resultScreen.classList.remove("hidden");
+
+    if (isAuto && exitViolations.length >= 3) {
+      resultStatusBadge.className = "badge badge-bad";
+      resultStatusBadge.textContent = "AUTO-SUBMIT: 3X PELANGGARAN KELUAR APLIKASI";
+      resultHeading.textContent = "Jawaban Terkirim Otomatis!";
+      resultSubheading.textContent = submitReason;
+    } else if (isAuto) {
+      resultStatusBadge.className = "badge badge-warn";
+      resultStatusBadge.textContent = "AUTO-SUBMIT: WAKTU HABIS";
+      resultHeading.textContent = "Waktu Ujian Berakhir — Jawaban Terkirim";
+      resultSubheading.textContent = submitReason;
+    } else {
+      resultStatusBadge.className = "badge badge-ok";
+      resultStatusBadge.textContent = "BERHASIL TERKIRIM";
+      resultHeading.textContent = "Jawaban Sumatif Akhir Semester Terkirim";
+      resultSubheading.textContent = "Terima kasih telah mengerjakan ujian dengan jujur.";
+    }
+
+    resultScore.textContent = state.config.showScoreToStudent === false ? "✓" : String(score);
+    resStudentInfo.textContent = `${state.studentName} (${state.studentClass})`;
+    resCorrectCount.textContent =
+      state.config.showScoreToStudent === false
+        ? `${submissionRecord.answeredCount} / 50 Dijawab`
+        : `${correctCount} / 50`;
+    resViolationCount.textContent = `${exitViolations.length} / 3`;
+  }
+
+  btnBackLogin.addEventListener("click", () => {
+    window.NaturalAlarm.stopAlarm(true);
+    resultScreen.classList.add("hidden");
+    loginScreen.classList.remove("hidden");
+    loginForm.reset();
+    btnEnableCamera.textContent = "📷 Aktifkan Kamera";
+    btnEnableCamera.classList.remove("btn-success");
+    btnEnableCamera.classList.add("btn-gold");
+    loginCamPlaceholder.classList.remove("hidden");
+    loginCamBadge.classList.add("hidden");
+    cameraMsg.className = "alert-box alert-warning";
+    cameraMsg.innerHTML =
+      "<span>⚠️</span><span>Izinkan akses kamera terlebih dahulu agar wajah Anda terpantau selama ujian.</span>";
+  });
+
+  // Boot
+  loadConfig();
+})();
