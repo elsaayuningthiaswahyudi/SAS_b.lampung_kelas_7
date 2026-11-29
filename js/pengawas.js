@@ -320,17 +320,33 @@
     const bySubId = new Map();
     const byStudentKey = new Map();
     bundles.forEach((b) => {
-      if (b.submissionId) bySubId.set(b.submissionId, b);
+      if (b.submissionId) {
+        const prev = bySubId.get(b.submissionId);
+        bySubId.set(
+          b.submissionId,
+          prev ? window.CameraBridge.mergeSnapshots(prev, b.snapshots || []) : b.snapshots || []
+        );
+      }
       const sk = window.CameraBridge.makeStudentKey(b.studentName, b.studentClass);
-      if (sk) byStudentKey.set(sk, b);
+      if (sk) {
+        const prevSk = byStudentKey.get(sk);
+        byStudentKey.set(
+          sk,
+          prevSk ? window.CameraBridge.mergeSnapshots(prevSk, b.snapshots || []) : b.snapshots || []
+        );
+      }
     });
 
     mergedMap.forEach((sub) => {
-      const matched =
-        bySubId.get(sub.id) ||
-        byStudentKey.get(window.CameraBridge.makeStudentKey(sub.studentName, sub.studentClass));
-      if (matched && Array.isArray(matched.snapshots) && matched.snapshots.length > 0) {
-        sub.snapshots = window.CameraBridge.mergeSnapshots(sub.snapshots || [], matched.snapshots);
+      const snapsById = bySubId.get(sub.id) || [];
+      const snapsByStudent =
+        byStudentKey.get(window.CameraBridge.makeStudentKey(sub.studentName, sub.studentClass)) || [];
+      const combined = window.CameraBridge.mergeSnapshots(
+        sub.snapshots || [],
+        window.CameraBridge.mergeSnapshots(snapsById, snapsByStudent)
+      );
+      if (combined.length > 0) {
+        sub.snapshots = combined;
       }
     });
   }
@@ -342,8 +358,30 @@
       return;
     }
 
-    cameraGalleryGrid.innerHTML = "";
+    // Consolidate bundles per studentKey so live + submitted snapshots appear together without duplicate cards
+    const consolidatedMap = new Map();
     cameraBundles.forEach((b) => {
+      const sk = window.CameraBridge
+        ? window.CameraBridge.makeStudentKey(b.studentName, b.studentClass)
+        : `${b.studentName}_${b.studentClass}`;
+      const prev = consolidatedMap.get(sk);
+      if (!prev) {
+        consolidatedMap.set(sk, Object.assign({}, b));
+      } else {
+        consolidatedMap.set(
+          sk,
+          Object.assign({}, prev, b, {
+            submissionId: b.submissionId || prev.submissionId,
+            snapshots: window.CameraBridge
+              ? window.CameraBridge.mergeSnapshots(prev.snapshots || [], b.snapshots || [])
+              : [...(prev.snapshots || []), ...(b.snapshots || [])]
+          })
+        );
+      }
+    });
+
+    cameraGalleryGrid.innerHTML = "";
+    consolidatedMap.forEach((b) => {
       const snaps = b.snapshots || [];
       const latest = snaps[snaps.length - 1];
       if (!latest || !latest.image) return;

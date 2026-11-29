@@ -128,7 +128,7 @@
     },
     onSnapshotCaptured: (entry) => {
       liveSnapCount.textContent = `Snapshot: ${proctor.snapshots.length}`;
-      if (cameraBridge && entry && state.studentName) {
+      if (!state.submitted && cameraBridge && entry && state.studentName) {
         cameraBridge.sendBundle({
           studentName: state.studentName,
           studentClass: state.studentClass,
@@ -766,22 +766,33 @@
       } else {
         flushPendingSheetSync();
       }
-      await cameraPromise;
+      const camResult = await cameraPromise;
+      const camConfirmed = Boolean(camResult && (camResult.sentServer || camResult.sentPeer));
+      const camMsg = camConfirmed
+        ? "Bukti kamera sudah diterima Portal Pengawas."
+        : "Bukti kamera dalam antrean pengiriman (pastikan Portal Pengawas terbuka).";
 
       if (resSyncStatus) {
         if (sheetResult.ok && sheetResult.verified) {
           resSyncStatus.className = "alert-box alert-success";
-          resSyncStatus.innerHTML = `<span>☁️</span><span><strong>Tersimpan otomatis ke Google Spreadsheet!</strong> Bukti kamera dikirim langsung ke Portal Pengawas.</span>`;
+          resSyncStatus.innerHTML = `<span>☁️</span><span><strong>Tersimpan otomatis ke Google Spreadsheet!</strong> ${camMsg}</span>`;
         } else if (sheetResult.ok) {
           resSyncStatus.className = "alert-box alert-success";
-          resSyncStatus.innerHTML = `<span>☁️</span><span>Jawaban dikirim ke Google Spreadsheet &amp; bukti kamera dikirim ke Portal Pengawas.</span>`;
+          resSyncStatus.innerHTML = `<span>☁️</span><span>Jawaban dikirim ke Google Spreadsheet. ${camMsg}</span>`;
         } else {
           resSyncStatus.className = "alert-box alert-warning";
-          resSyncStatus.innerHTML = `<span>⚠️</span><span>Koneksi Spreadsheet sedang terganggu; jawaban aman tersimpan ${serverSaved ? "di server pengawas" : "di perangkat ini"} dan akan otomatis dikirim ulang saat terhubung.</span>`;
+          resSyncStatus.innerHTML = `<span>⚠️</span><span>Koneksi Spreadsheet sedang terganggu; jawaban aman tersimpan ${serverSaved ? "di server pengawas" : "di perangkat ini"} dan akan otomatis dikirim ulang saat terhubung. ${camMsg}</span>`;
         }
       }
     } else {
-      await cameraPromise;
+      const camResult = await cameraPromise;
+      if (resSyncStatus) {
+        const camConfirmed = Boolean(camResult && (camResult.sentServer || camResult.sentPeer));
+        resSyncStatus.className = camConfirmed ? "alert-box alert-success" : "alert-box alert-info";
+        resSyncStatus.innerHTML = camConfirmed
+          ? `<span>✅</span><span>Jawaban tersimpan lokal/server &amp; bukti kamera diterima Portal Pengawas.</span>`
+          : `<span>💾</span><span>Jawaban tersimpan lokal. Bukti kamera dalam antrean pengiriman ke Portal Pengawas.</span>`;
+      }
     }
   }
 

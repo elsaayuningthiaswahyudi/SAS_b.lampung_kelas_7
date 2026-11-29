@@ -143,7 +143,7 @@
         ctx.font = "bold 11px sans-serif";
         ctx.fillText(`${nowStr} • ${tag.toUpperCase()}`, 8, this.canvas.height - 8);
 
-        const dataUrl = this.canvas.toDataURL("image/jpeg", 0.62);
+        const dataUrl = this.canvas.toDataURL("image/jpeg", 0.52);
         const entry = {
           time: new Date().toISOString(),
           tag,

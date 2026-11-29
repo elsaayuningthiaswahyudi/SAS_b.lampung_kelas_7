@@ -1,11 +1,22 @@
 // Dedicated Camera Evidence Store & Direct Portal Pengawas Bridge
 // Stores camera snapshots in IndexedDB (high capacity) + local server (/api/snapshots)
-// + direct P2P WebRTC transfer (PeerJS) to open Portal Pengawas — completely independent of Google Spreadsheet.
+// + direct P2P WebRTC chunked transfer (PeerJS) to open Portal Pengawas — completely independent of Google Spreadsheet.
 (function () {
   const DB_NAME = "sas_lampung_camera_db";
   const DB_VERSION = 1;
   const STORE_NAME = "camera_bundles";
   const CHANNEL_NAME = "sas_lampung_camera_channel";
+  const PEERJS_CDN = "https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js";
+  const PEER_CONFIG = {
+    debug: 0,
+    config: {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun2.l.google.com:19302" }
+      ]
+    }
+  };
 
   function openDb() {
     return new Promise((resolve, reject) => {
@@ -36,16 +47,23 @@
     return `live:${makeStudentKey(bundle.studentName, bundle.studentClass)}`;
   }
 
+  function snapKey(snap) {
+    return `${snap?.time || ""}_${snap?.tag || ""}`;
+  }
+
   function mergeSnapshots(existingList = [], incomingList = []) {
     const map = new Map();
     [...existingList, ...incomingList].forEach((snap) => {
       if (!snap || !snap.image) return;
-      const k = `${snap.time || ""}_${snap.tag || ""}`;
-      map.set(k, snap);
+      map.set(snapKey(snap), snap);
     });
     return Array.from(map.values()).sort((a, b) =>
       String(a.time || "").localeCompare(String(b.time || ""))
     );
+  }
+
+  function mergeStringSet(a = [], b = []) {
+    return Array.from(new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]));
   }
 
   async function saveCameraBundle(bundle) {
@@ -62,12 +80,16 @@
         const getReq = store.get(key);
         getReq.onsuccess = () => {
           const prev = getReq.result;
-          // Also merge any prior live-session snapshots for this student when final submission arrives
-          const finishSave = (extraSnaps = []) => {
+          const finishSave = (extraSnaps = [], extraAcked = []) => {
             const mergedSnaps = mergeSnapshots(
               [...(prev?.snapshots || []), ...extraSnaps],
               bundle.snapshots
             );
+            const ackedKeys = mergeStringSet(prev?.ackedKeys, mergeStringSet(extraAcked, bundle.ackedKeys));
+            const allAcked =
+              bundle.pendingTransfer === false
+                ? true
+                : mergedSnaps.every((s) => ackedKeys.includes(snapKey(s)));
             const record = {
               key,
               submissionId: bundle.submissionId || prev?.submissionId || "",
@@ -76,7 +98,8 @@
               studentKey,
               submittedAt: bundle.submittedAt || prev?.submittedAt || "",
               updatedAt: new Date().toISOString(),
-              pendingTransfer: Boolean(bundle.pendingTransfer),
+              ackedKeys,
+              pendingTransfer: bundle.pendingTransfer === false ? false : !allAcked,
               snapshots: mergedSnaps
             };
             store.put(record);
@@ -89,10 +112,11 @@
 
           if (bundle.submissionId) {
             const liveReq = store.get(`live:${studentKey}`);
-            liveReq.onsuccess = () => finishSave(liveReq.result?.snapshots || []);
-            liveReq.onerror = () => finishSave([]);
+            liveReq.onsuccess = () =>
+              finishSave(liveReq.result?.snapshots || [], liveReq.result?.ackedKeys || []);
+            liveReq.onerror = () => finishSave([], []);
           } else {
-            finishSave([]);
+            finishSave([], []);
           }
         };
         getReq.onerror = () => reject(getReq.error);
@@ -125,7 +149,7 @@
     }
   }
 
-  async function markBundleTransferred(key) {
+  async function recordAckedKeys(key, newAckedKeys = [], forceComplete = false) {
     try {
       const db = await openDb();
       await new Promise((resolve) => {
@@ -133,9 +157,13 @@
         const store = tx.objectStore(STORE_NAME);
         const req = store.get(key);
         req.onsuccess = () => {
-          if (req.result) {
-            req.result.pendingTransfer = false;
-            store.put(req.result);
+          const rec = req.result;
+          if (rec) {
+            rec.ackedKeys = mergeStringSet(rec.ackedKeys, newAckedKeys);
+            const allAcked =
+              forceComplete || (rec.snapshots || []).every((s) => rec.ackedKeys.includes(snapKey(s)));
+            rec.pendingTransfer = !allAcked;
+            store.put(rec);
           }
         };
         tx.oncomplete = () => resolve();
@@ -164,18 +192,60 @@
     return `saslampung7proctor${clean || "default"}`;
   }
 
-  // Student-side sender (IndexedDB + /api/snapshots + direct PeerJS to Portal Pengawas)
+  let peerScriptPromise = null;
+  function waitForPeerLibrary() {
+    if (typeof window.Peer === "function") return Promise.resolve(true);
+    if (peerScriptPromise) return peerScriptPromise;
+
+    peerScriptPromise = new Promise((resolve) => {
+      const started = Date.now();
+      const existingScript = Array.from(document.scripts || []).find((s) =>
+        (s.src || "").includes("peerjs")
+      );
+      if (!existingScript) {
+        try {
+          const s = document.createElement("script");
+          s.src = PEERJS_CDN;
+          s.async = true;
+          s.onload = () => resolve(typeof window.Peer === "function");
+          s.onerror = () => resolve(false);
+          document.head.appendChild(s);
+          return;
+        } catch (_) {}
+      }
+      const iv = setInterval(() => {
+        if (typeof window.Peer === "function") {
+          clearInterval(iv);
+          resolve(true);
+        } else if (Date.now() - started > 6000) {
+          clearInterval(iv);
+          resolve(false);
+        }
+      }, 150);
+    });
+    return peerScriptPromise;
+  }
+
+  // Student-side sender (IndexedDB + /api/snapshots + chunked PeerJS to Portal Pengawas)
   class StudentCameraBridge {
     constructor(getAccessCode) {
       this.getAccessCode = getAccessCode;
       this.peer = null;
-      this.peerReady = false;
       this.initPromise = null;
+      this.sendingQueue = Promise.resolve();
+      this.retryTimer = null;
+      this.isFlushing = false;
     }
 
     async ensurePeer() {
-      if (this.peer && !this.peer.destroyed) return this.peer;
-      if (typeof window.Peer !== "function") return null;
+      const hasLib = await waitForPeerLibrary();
+      if (!hasLib) return null;
+      if (this.peer && !this.peer.destroyed) {
+        if (this.peer.disconnected) {
+          try { this.peer.reconnect(); } catch (_) {}
+        }
+        return this.peer;
+      }
       if (this.initPromise) return this.initPromise;
 
       this.initPromise = new Promise((resolve) => {
@@ -188,12 +258,11 @@
           }
         };
         try {
-          const peer = new window.Peer(undefined, { debug: 0 });
-          const timer = setTimeout(() => finish(null), 5000);
+          const peer = new window.Peer(undefined, PEER_CONFIG);
+          const timer = setTimeout(() => finish(null), 7000);
           peer.on("open", () => {
             clearTimeout(timer);
             this.peer = peer;
-            this.peerReady = true;
             finish(peer);
           });
           peer.on("error", () => {
@@ -221,78 +290,192 @@
       }
     }
 
-    async sendViaPeer(bundle) {
+    async sendSnapshotsViaPeer(bundleMeta, snapshotsToSend) {
+      if (!snapshotsToSend || snapshotsToSend.length === 0) return [];
       const peer = await this.ensurePeer();
-      if (!peer) return false;
+      if (!peer) return [];
       const targetId = buildProctorPeerId(this.getAccessCode());
+
       return new Promise((resolve) => {
         let settled = false;
-        const done = (ok) => {
+        const acked = [];
+        let conn = null;
+
+        const done = () => {
           if (!settled) {
             settled = true;
-            resolve(ok);
+            peer.off("error", onPeerError);
+            if (conn) {
+              try { conn.close(); } catch (_) {}
+            }
+            resolve(acked);
           }
         };
-        const timer = setTimeout(() => done(false), 6000);
+
+        const onPeerError = (err) => {
+          if (err && (err.type === "peer-unavailable" || err.type === "network" || err.type === "server-error")) {
+            clearTimeout(globalTimer);
+            done();
+          }
+        };
+
+        const timeoutMs = Math.min(25000, 7000 + snapshotsToSend.length * 1800);
+        const globalTimer = setTimeout(done, timeoutMs);
+        peer.on("error", onPeerError);
+
         try {
-          const conn = peer.connect(targetId, { reliable: true });
+          conn = peer.connect(targetId, { reliable: true });
+          let idx = 0;
+
+          const sendNext = () => {
+            if (settled) return;
+            if (idx >= snapshotsToSend.length) {
+              clearTimeout(globalTimer);
+              done();
+              return;
+            }
+            const snap = snapshotsToSend[idx];
+            const ackId = snapKey(snap);
+            try {
+              conn.send({
+                type: "camera_snapshot",
+                ackId,
+                meta: {
+                  submissionId: bundleMeta.submissionId || "",
+                  studentName: bundleMeta.studentName || "",
+                  studentClass: bundleMeta.studentClass || "",
+                  submittedAt: bundleMeta.submittedAt || ""
+                },
+                snapshot: snap
+              });
+            } catch (_) {
+              clearTimeout(globalTimer);
+              done();
+            }
+          };
+
           conn.on("open", () => {
-            conn.send({ type: "camera_bundle", bundle });
+            sendNext();
           });
+
           conn.on("data", (msg) => {
             if (msg && msg.type === "ack") {
-              clearTimeout(timer);
-              try { conn.close(); } catch (_) {}
-              done(true);
+              if (msg.ackId) acked.push(msg.ackId);
+              idx++;
+              sendNext();
             }
           });
+
           conn.on("error", () => {
-            clearTimeout(timer);
-            done(false);
+            clearTimeout(globalTimer);
+            done();
+          });
+
+          conn.on("close", () => {
+            clearTimeout(globalTimer);
+            done();
           });
         } catch (_) {
-          clearTimeout(timer);
-          done(false);
+          clearTimeout(globalTimer);
+          done();
         }
       });
     }
 
-    async sendBundle(bundle, { waitPeer = false } = {}) {
+    sendBundle(bundle, { waitPeer = false } = {}) {
       if (!bundle || !Array.isArray(bundle.snapshots) || bundle.snapshots.length === 0) {
-        return { savedLocal: false, sentServer: false, sentPeer: false };
+        return Promise.resolve({ savedLocal: false, sentServer: false, sentPeer: false });
       }
 
-      const saved = await saveCameraBundle(Object.assign({}, bundle, { pendingTransfer: true }));
-      const sentServer = await this.sendViaServer(bundle);
+      const task = this.sendingQueue.then(async () => {
+        const saved = await saveCameraBundle(bundle);
+        const sentServer = await this.sendViaServer(bundle);
+        if (sentServer && saved) {
+          await recordAckedKeys(saved.key, bundle.snapshots.map(snapKey), true);
+          return { savedLocal: true, sentServer: true, sentPeer: false };
+        }
 
-      let sentPeer = false;
-      const peerPromise = this.sendViaPeer(bundle).then((ok) => {
-        if (ok && saved) markBundleTransferred(saved.key);
-        return ok;
+        const alreadyAcked = saved?.ackedKeys || [];
+        const toSend = (saved?.snapshots || bundle.snapshots).filter(
+          (s) => !alreadyAcked.includes(snapKey(s))
+        );
+
+        const peerWork = this.sendSnapshotsViaPeer(bundle, toSend).then(async (ackedKeys) => {
+          if (ackedKeys.length > 0 && saved) {
+            await recordAckedKeys(saved.key, ackedKeys, false);
+          }
+          const allSent = toSend.length === 0 || ackedKeys.length >= toSend.length;
+          if (!allSent) this.startAutoRetry();
+          return allSent;
+        });
+
+        if (waitPeer) {
+          const sentPeer = await peerWork;
+          return { savedLocal: Boolean(saved), sentServer, sentPeer };
+        }
+
+        peerWork.catch(() => {});
+        return { savedLocal: Boolean(saved), sentServer, sentPeer: false };
       });
 
-      if (waitPeer) {
-        sentPeer = await peerPromise;
-      } else {
-        peerPromise.catch(() => {});
-      }
+      this.sendingQueue = task.catch(() => {});
+      return task;
+    }
 
-      if (sentServer && saved) {
-        markBundleTransferred(saved.key);
-      }
+    startAutoRetry() {
+      if (this.retryTimer) return;
+      this.retryTimer = setInterval(() => {
+        this.flushPending();
+      }, 8000);
+    }
 
-      return { savedLocal: Boolean(saved), sentServer, sentPeer };
+    stopAutoRetry() {
+      if (this.retryTimer) {
+        clearInterval(this.retryTimer);
+        this.retryTimer = null;
+      }
     }
 
     async flushPending() {
-      const all = await getAllCameraBundles();
-      const pending = all.filter((b) => b.pendingTransfer && Array.isArray(b.snapshots) && b.snapshots.length > 0);
-      for (const b of pending) {
-        const sentServer = await this.sendViaServer(b);
-        const sentPeer = await this.sendViaPeer(b);
-        if (sentServer || sentPeer) {
-          await markBundleTransferred(b.key);
+      if (this.isFlushing) return;
+      this.isFlushing = true;
+      try {
+        const all = await getAllCameraBundles();
+        const pending = all.filter(
+          (b) => b.pendingTransfer && Array.isArray(b.snapshots) && b.snapshots.length > 0
+        );
+        if (pending.length === 0) {
+          this.stopAutoRetry();
+          return;
         }
+        let stillPending = false;
+        for (const b of pending) {
+          const sentServer = await this.sendViaServer(b);
+          if (sentServer) {
+            await recordAckedKeys(b.key, b.snapshots.map(snapKey), true);
+            continue;
+          }
+          const ackedSet = new Set(b.ackedKeys || []);
+          const remainingSnaps = b.snapshots.filter((s) => !ackedSet.has(snapKey(s)));
+          if (remainingSnaps.length === 0) {
+            await recordAckedKeys(b.key, [], true);
+            continue;
+          }
+          const ackedNow = await this.sendSnapshotsViaPeer(b, remainingSnaps);
+          if (ackedNow.length > 0) {
+            await recordAckedKeys(b.key, ackedNow, false);
+          }
+          if (ackedNow.length < remainingSnaps.length) {
+            stillPending = true;
+          }
+        }
+        if (!stillPending) {
+          this.stopAutoRetry();
+        } else {
+          this.startAutoRetry();
+        }
+      } finally {
+        this.isFlushing = false;
       }
     }
   }
@@ -307,10 +490,13 @@
       this.bc = null;
       this.currentCode = "";
       this.reconnectTimer = null;
+      this._boundUnload = this.stop.bind(this);
     }
 
     start() {
       this._startBroadcastListener();
+      window.addEventListener("beforeunload", this._boundUnload);
+      window.addEventListener("pagehide", this._boundUnload);
       this._connectPeer();
     }
 
@@ -319,6 +505,8 @@
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
       }
+      window.removeEventListener("beforeunload", this._boundUnload);
+      window.removeEventListener("pagehide", this._boundUnload);
       if (this.peer) {
         try { this.peer.destroy(); } catch (_) {}
         this.peer = null;
@@ -348,12 +536,18 @@
       } catch (_) {}
     }
 
-    _connectPeer() {
-      if (typeof window.Peer !== "function") {
+    async _connectPeer() {
+      this.onStatusChange("connecting", "Menghubungkan penerima bukti kamera langsung...");
+      const hasLib = await waitForPeerLibrary();
+      if (!hasLib) {
         this.onStatusChange("offline", "Mode Lokal / Offline (Bukti kamera dibaca dari Server Lokal & Browser)");
         return;
       }
 
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
       if (this.peer) {
         try { this.peer.destroy(); } catch (_) {}
         this.peer = null;
@@ -361,10 +555,9 @@
 
       this.currentCode = String(this.getAccessCode() || "SASLAMPUNG7").trim().toUpperCase();
       const peerId = buildProctorPeerId(this.currentCode);
-      this.onStatusChange("connecting", "Menghubungkan penerima bukti kamera langsung...");
 
       try {
-        const peer = new window.Peer(peerId, { debug: 0 });
+        const peer = new window.Peer(peerId, PEER_CONFIG);
         this.peer = peer;
 
         peer.on("open", () => {
@@ -376,7 +569,20 @@
 
         peer.on("connection", (conn) => {
           conn.on("data", async (msg) => {
-            if (msg && msg.type === "camera_bundle" && msg.bundle) {
+            if (!msg) return;
+            if (msg.type === "camera_snapshot" && msg.snapshot && msg.meta) {
+              const bundle = {
+                submissionId: msg.meta.submissionId || "",
+                studentName: msg.meta.studentName || "",
+                studentClass: msg.meta.studentClass || "",
+                submittedAt: msg.meta.submittedAt || "",
+                pendingTransfer: false,
+                snapshots: [msg.snapshot]
+              };
+              const saved = await saveCameraBundle(bundle);
+              try { conn.send({ type: "ack", ackId: msg.ackId || snapKey(msg.snapshot) }); } catch (_) {}
+              this.onBundleReceived(saved || bundle);
+            } else if (msg.type === "camera_bundle" && msg.bundle) {
               const saved = await saveCameraBundle(Object.assign({}, msg.bundle, { pendingTransfer: false }));
               try { conn.send({ type: "ack", key: saved?.key || "" }); } catch (_) {}
               this.onBundleReceived(saved || msg.bundle);
@@ -389,7 +595,7 @@
           if (!peer.destroyed) {
             setTimeout(() => {
               try { peer.reconnect(); } catch (_) {}
-            }, 2500);
+            }, 2000);
           }
         });
 
@@ -397,9 +603,9 @@
           if (err && err.type === "unavailable-id") {
             this.onStatusChange(
               "warn",
-              "Tab Panel Pengawas lain sedang aktif menerima kamera untuk kode ini. Menunggu giliran / coba muat ulang."
+              "Menunggu slot penerima kamera kode ini bebas (atau tab Panel Pengawas lain sedang aktif)..."
             );
-            this.reconnectTimer = setTimeout(() => this._connectPeer(), 5000);
+            this.reconnectTimer = setTimeout(() => this._connectPeer(), 2500);
           } else {
             this.onStatusChange("warn", "Penerima kamera online tidak tersedia (menggunakan Server Lokal & Browser).");
           }
@@ -427,17 +633,19 @@
         this.fetchServerBundles()
       ]);
 
+      // Consolidate by studentKey when possible, preferring submissionId metadata
       const map = new Map();
       const ingest = (b) => {
         if (!b || !Array.isArray(b.snapshots) || b.snapshots.length === 0) return;
-        const k = b.submissionId ? `sub:${b.submissionId}` : `live:${makeStudentKey(b.studentName, b.studentClass)}`;
+        const sk = makeStudentKey(b.studentName, b.studentClass);
+        const k = b.submissionId ? `sub:${b.submissionId}` : `live:${sk}`;
         const prev = map.get(k);
         if (!prev) {
-          map.set(k, Object.assign({}, b, { key: k, studentKey: makeStudentKey(b.studentName, b.studentClass) }));
+          map.set(k, Object.assign({}, b, { key: k, studentKey: sk }));
         } else {
           map.set(k, Object.assign({}, prev, b, {
             key: k,
-            studentKey: makeStudentKey(b.studentName || prev.studentName, b.studentClass || prev.studentClass),
+            studentKey: sk,
             snapshots: mergeSnapshots(prev.snapshots, b.snapshots)
           }));
         }
