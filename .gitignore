@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 data/submissions.json
 data/config.json
+data/snapshots/

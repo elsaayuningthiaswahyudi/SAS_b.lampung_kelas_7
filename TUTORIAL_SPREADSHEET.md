@@ -76,11 +76,13 @@ Jika Anda ingin siswa cukup membuka link utama `index.html` tanpa parameter URL:
 Saat siswa mengirimkan jawaban pertama kali (atau saat tes/sinkronisasi), Apps Script otomatis membuat **2 sheet** di Google Spreadsheet Anda:
 
 1. **`Rekap_Nilai`**
-   Berisi ringkasan lengkap per peserta: `ID Pengiriman`, `Waktu Selesai`, `Nama Siswa`, `Kelas`, `Kode Masuk`, `Skor`, `Benar`, `Terjawab`, `Durasi (Detik)`, `Pelanggaran Keluar`, `Status Kirim` (`Normal` / `Auto-Submit`), `Alasan Submit`, `Jumlah Foto Kamera`, `Ringkasan Pelanggaran`, dan `Jawaban JSON`.
+   Berisi ringkasan lengkap per peserta: `ID Pengiriman`, `Waktu Selesai`, `Nama Siswa`, `Kelas`, `Kode Masuk`, `Skor`, `Benar`, `Terjawab`, `Durasi (Detik)`, `Pelanggaran Keluar`, `Status Kirim` (`Normal` / `Auto-Submit`), `Alasan Submit`, `Ringkasan Pelanggaran`, dan `Jawaban JSON`.
 2. **`Detail_Jawaban_50_Soal`**
    Berisi jawaban huruf (`A` / `B` / `C` / `D` / `-`) untuk **Soal No. 1 sampai No. 50** secara berurutan bagi setiap siswa, sehingga mudah dianalisis butir soalnya di Excel/Sheets.
 
-> **Catatan:** Data yang masuk ke `Rekap_Nilai` dan `Detail_Jawaban_50_Soal` menggunakan `ID Pengiriman` unik, sehingga jika terjadi pengiriman ulang/sinkronisasi ulang tidak akan membuat baris ganda.
+> **Catatan:**
+> - **Bukti foto kamera siswa** tidak disimpan ke Google Spreadsheet, melainkan dikirim **langsung ke Portal Pengawas (`pengawas.html`)** melalui `IndexedDB`, server lokal (`/api/snapshots`), atau koneksi langsung antar-perangkat (WebRTC) selama Panel Pengawas dibuka.
+> - Data yang masuk ke `Rekap_Nilai` dan `Detail_Jawaban_50_Soal` menggunakan `ID Pengiriman` unik, sehingga jika terjadi pengiriman ulang/sinkronisasi ulang tidak akan membuat baris ganda.
 
 ---
 

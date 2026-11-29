@@ -26,7 +26,7 @@ Aplikasi ujian berbasis web untuk pelaksanaan **Sumatif Akhir Semester (SAS) Bah
    - Dilindungi PIN pengawas.
    - Mengubah **Kode Masuk**, **Durasi Ujian**, visibilitas skor siswa, dan **URL Web App Google Spreadsheet**.
    - Auto-sinkronisasi setiap 15 detik dari penyimpanan lokal, server lokal, dan **Google Spreadsheet** (`google-apps-script/Code.gs`).
-   - Melihat rekap nilai, rincian 50 jawaban siswa, status pelanggaran, riwayat waktu kejadian, dan seluruh **tangkapan foto kamera pengawas**.
+   - Melihat rekap nilai, rincian 50 jawaban siswa, status pelanggaran, riwayat waktu kejadian, dan galeri **bukti foto kamera siswa** yang dikirim langsung ke Portal Pengawas (`js/camera-bridge.js` & `/api/snapshots`, terpisah dari Google Spreadsheet).
    - Ekspor hasil ke **CSV (Excel)** lengkap dengan jawaban nomor 1–50 dan pratinjau seluruh 50 soal beserta kunci jawaban & pembahasan.
    - Panduan lengkap menyambungkan Google Spreadsheet tersedia di [TUTORIAL_SPREADSHEET.md](TUTORIAL_SPREADSHEET.md) dan di tombol **Tutorial Spreadsheet** dalam Panel Pengawas.
 

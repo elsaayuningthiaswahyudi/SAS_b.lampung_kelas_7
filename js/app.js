@@ -92,6 +92,10 @@
   const resSyncStatus = document.getElementById("resSyncStatus");
   const btnBackLogin = document.getElementById("btnBackLogin");
 
+  const cameraBridge = window.CameraBridge
+    ? new window.CameraBridge.StudentCameraBridge(() => state.config.accessCode || "SASLAMPUNG7")
+    : null;
+
   // Initialize Proctor
   const proctor = new window.ExamProctor({
     maxViolations: window.EXAM_METADATA?.maxViolations || 3,
@@ -122,8 +126,15 @@
         examCamDot.className = "dot-live dot-warn";
       }
     },
-    onSnapshotCaptured: () => {
+    onSnapshotCaptured: (entry) => {
       liveSnapCount.textContent = `Snapshot: ${proctor.snapshots.length}`;
+      if (cameraBridge && entry && state.studentName) {
+        cameraBridge.sendBundle({
+          studentName: state.studentName,
+          studentClass: state.studentClass,
+          snapshots: [entry]
+        });
+      }
     },
     onViolation: (strike, maxStrikes, reason) => {
       updateStrikeBadge(strike, maxStrikes);
@@ -297,6 +308,7 @@
     } catch (_) {}
 
     flushPendingSheetSync();
+    if (cameraBridge) cameraBridge.flushPending();
   }
 
   function showLoginError(msg) {
@@ -673,8 +685,10 @@
       snapshots: proctor.snapshots
     };
 
-    // Save locally with QuotaExceededError protection
-    saveSubmissionLocally(submissionRecord);
+    // Save lightweight record in localStorage (camera snapshots are stored separately in IndexedDB & Portal Pengawas)
+    const cleanRecord = Object.assign({}, submissionRecord);
+    delete cleanRecord.snapshots;
+    saveSubmissionLocally(cleanRecord);
 
     // Release camera immediately after capturing final snapshot
     proctor.stopCamera();
@@ -712,10 +726,24 @@
     if (resSyncStatus) {
       resSyncStatus.className = "alert-box alert-info";
       resSyncStatus.innerHTML = sheetUrl
-        ? `<span>⏳</span><span>Menyimpan otomatis seluruh 50 jawaban ke Google Spreadsheet...</span>`
-        : `<span>💾</span><span>Jawaban tersimpan di perangkat lokal &amp; server pengawas.</span>`;
+        ? `<span>⏳</span><span>Menyimpan jawaban ke Google Spreadsheet &amp; bukti kamera ke Portal Pengawas...</span>`
+        : `<span>💾</span><span>Menyimpan jawaban &amp; bukti kamera ke Portal Pengawas...</span>`;
       resSyncStatus.classList.remove("hidden");
     }
+
+    // Send camera evidence directly to Portal Pengawas (IndexedDB + /api/snapshots + PeerJS P2P — NOT Google Spreadsheet)
+    const cameraPromise = cameraBridge
+      ? cameraBridge.sendBundle(
+          {
+            submissionId: submissionRecord.id,
+            studentName: submissionRecord.studentName,
+            studentClass: submissionRecord.studentClass,
+            submittedAt: submissionRecord.submittedAt,
+            snapshots: proctor.snapshots
+          },
+          { waitPeer: true }
+        )
+      : Promise.resolve({ savedLocal: false, sentServer: false, sentPeer: false });
 
     // Sync to server.py if running on HTTP
     let serverSaved = false;
@@ -724,35 +752,36 @@
         const srvRes = await fetch("/api/submissions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(submissionRecord),
-          keepalive: false
+          body: JSON.stringify(cleanRecord)
         });
         serverSaved = srvRes.ok;
       } catch (_) {}
     }
 
-    // Sync automatically to Google Spreadsheet (Apps Script Web App) if configured
+    // Sync answers & score automatically to Google Spreadsheet (without camera snapshots)
     if (sheetUrl) {
-      const sheetPayload = stripSnapshotsForStorage(submissionRecord);
-      const sheetResult = await postPayloadToSpreadsheet(sheetUrl, sheetPayload);
+      const sheetResult = await postPayloadToSpreadsheet(sheetUrl, cleanRecord);
       if (!sheetResult.ok) {
-        queuePendingSheetSync(sheetPayload);
+        queuePendingSheetSync(cleanRecord);
       } else {
         flushPendingSheetSync();
       }
+      await cameraPromise;
 
       if (resSyncStatus) {
         if (sheetResult.ok && sheetResult.verified) {
           resSyncStatus.className = "alert-box alert-success";
-          resSyncStatus.innerHTML = `<span>☁️</span><span><strong>Tersimpan otomatis ke Google Spreadsheet!</strong> Seluruh 50 jawaban &amp; skor sudah tercatat di portal pengawas.</span>`;
+          resSyncStatus.innerHTML = `<span>☁️</span><span><strong>Tersimpan otomatis ke Google Spreadsheet!</strong> Bukti kamera dikirim langsung ke Portal Pengawas.</span>`;
         } else if (sheetResult.ok) {
           resSyncStatus.className = "alert-box alert-success";
-          resSyncStatus.innerHTML = `<span>☁️</span><span>Jawaban dikirim ke Google Spreadsheet &amp; ${serverSaved ? "server pengawas" : "penyimpanan lokal"}.</span>`;
+          resSyncStatus.innerHTML = `<span>☁️</span><span>Jawaban dikirim ke Google Spreadsheet &amp; bukti kamera dikirim ke Portal Pengawas.</span>`;
         } else {
           resSyncStatus.className = "alert-box alert-warning";
           resSyncStatus.innerHTML = `<span>⚠️</span><span>Koneksi Spreadsheet sedang terganggu; jawaban aman tersimpan ${serverSaved ? "di server pengawas" : "di perangkat ini"} dan akan otomatis dikirim ulang saat terhubung.</span>`;
         }
       }
+    } else {
+      await cameraPromise;
     }
   }
 

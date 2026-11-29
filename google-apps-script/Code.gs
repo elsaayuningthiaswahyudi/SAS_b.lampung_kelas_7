@@ -36,7 +36,6 @@ function getOrCreateSheets() {
       "Pelanggaran Keluar",
       "Status Kirim",
       "Alasan Submit",
-      "Jumlah Foto Kamera",
       "Ringkasan Pelanggaran",
       "Jawaban JSON"
     ];
@@ -60,6 +59,13 @@ function getOrCreateSheets() {
   }
 
   return { ss, rekap, detail };
+}
+
+function hasLegacyPhotoCol(rekap) {
+  const lastCol = rekap.getLastColumn();
+  if (lastCol < 15) return false;
+  const header = String(rekap.getRange(1, 13).getValue() || "").trim();
+  return header === "Jumlah Foto Kamera";
 }
 
 function buildIdRowMap(sheet) {
@@ -111,11 +117,12 @@ function upsertSubmission(sheets, data, rekapMap, detailMap) {
     Number(data.durationUsedSeconds || 0),
     vCount,
     statusLabel,
-    data.submitReason || "",
-    Array.isArray(data.snapshots) ? data.snapshots.length : Number(data.snapshotCountFromSheet || 0),
-    violationText,
-    jsonPayload
+    data.submitReason || ""
   ];
+  if (hasLegacyPhotoCol(rekap)) {
+    rekapRow.push("-");
+  }
+  rekapRow.push(violationText, jsonPayload);
 
   const existingRekapRow = rekapMap[id] || -1;
   if (existingRekapRow > 0) {
@@ -239,14 +246,17 @@ function doGet(e) {
       });
     }
 
-    const values = sheets.rekap.getRange(2, 1, lastRow - 1, 15).getValues();
+    const legacyPhoto = hasLegacyPhotoCol(sheets.rekap);
+    const numCols = legacyPhoto ? 15 : 14;
+    const jsonColIdx = legacyPhoto ? 14 : 13;
+    const values = sheets.rekap.getRange(2, 1, lastRow - 1, numCols).getValues();
     const submissions = values
       .filter((r) => r[0])
       .map((r) => {
         const id = String(r[0]);
         let extra = {};
         try {
-          extra = JSON.parse(r[14] || "{}");
+          extra = JSON.parse(r[jsonColIdx] || "{}");
         } catch (_) {}
         const jsonAnswers = extra.answers && typeof extra.answers === "object" ? extra.answers : {};
         const finalAnswers =
@@ -267,7 +277,6 @@ function doGet(e) {
           exitViolationCount: vCount,
           autoSubmitted: statusStr.indexOf("Auto-Submit") !== -1,
           submitReason: String(r[11] || statusStr),
-          snapshotCountFromSheet: Number(r[12] || 0),
           violations: Array.isArray(extra.violations) ? extra.violations : [],
           answers: finalAnswers,
           snapshots: [],

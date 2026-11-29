@@ -153,6 +153,25 @@
       </div>
     </div>
 
+    <!-- Camera Evidence Gallery (Direct to Portal Pengawas, NOT Spreadsheet) -->
+    <div class="card" style="margin-bottom: 22px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+        <div>
+          <h2 class="card-title" style="margin:0;">📷 Bukti Kamera Siswa (Langsung ke Portal Pengawas)</h2>
+          <p style="font-size: 0.8rem; color: var(--slate-500); margin-top: 2px;">
+            Foto kamera siswa dikirim langsung ke Portal Pengawas (terpisah dari Google Spreadsheet). Biarkan halaman ini terbuka saat ujian agar foto dari perangkat siswa langsung diterima.
+          </p>
+        </div>
+        <button type="button" id="btnClearCamera" class="btn btn-outline btn-sm">🗑️ Hapus Bukti Kamera</button>
+      </div>
+      <div id="cameraBridgeStatus" class="alert-box alert-info" style="margin-bottom: 14px;">
+        <span>📡</span><span>Mengaktifkan penerima bukti kamera...</span>
+      </div>
+      <div id="cameraGalleryGrid" class="snap-grid">
+        <p style="color: var(--slate-500); font-size: 0.9rem;">Belum ada bukti foto kamera siswa yang masuk.</p>
+      </div>
+    </div>
+
     <!-- Question Bank Preview -->
     <div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
@@ -224,7 +243,9 @@
     </div>
   </div>
 
-  <script src="js/questions.js?v=4"></script>
-  <script src="js/pengawas.js?v=4"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script src="js/questions.js?v=5"></script>
+  <script src="js/camera-bridge.js?v=5"></script>
+  <script src="js/pengawas.js?v=5"></script>
 </body>
 </html>
