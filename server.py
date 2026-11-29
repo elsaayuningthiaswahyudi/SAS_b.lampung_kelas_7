@@ -10,6 +10,7 @@ import json
 import os
 import socketserver
 import threading
+import urllib.request
 
 PROCTOR_PIN_HASH = "7ecd877ee832f0dd6af73c1b9066cf494b2e3aec33bdaeaee040f7570d5d5039"
 
@@ -25,6 +26,7 @@ DEFAULT_CONFIG = {
     "accessCode": "SASLAMPUNG7",
     "durationMinutes": 90,
     "showScoreToStudent": True,
+    "spreadsheetUrl": "",
 }
 
 
@@ -39,8 +41,38 @@ def read_json(path, default):
 
 
 def write_json(path, data):
-    with open(path, "w", encoding="utf-8") as f:
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
+
+
+def forward_to_spreadsheet_async(spreadsheet_url, record):
+    if not spreadsheet_url or not spreadsheet_url.startswith(("http://", "https://")):
+        return
+
+    payload = dict(record)
+    payload["snapshots"] = [
+        {"time": s.get("time"), "tag": s.get("tag")}
+        for s in (record.get("snapshots") or [])
+        if isinstance(s, dict)
+    ]
+
+    def _send():
+        try:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(
+                spreadsheet_url,
+                data=body,
+                headers={"Content-Type": "text/plain;charset=utf-8"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                resp.read()
+        except Exception:
+            pass
+
+    threading.Thread(target=_send, daemon=True).start()
 
 
 class ExamRequestHandler(http.server.SimpleHTTPRequestHandler):
@@ -91,6 +123,7 @@ class ExamRequestHandler(http.server.SimpleHTTPRequestHandler):
                         "accessCode": str(data.get("accessCode", cfg["accessCode"])).strip().upper(),
                         "durationMinutes": int(data.get("durationMinutes", cfg["durationMinutes"])),
                         "showScoreToStudent": bool(data.get("showScoreToStudent", cfg["showScoreToStudent"])),
+                        "spreadsheetUrl": str(data.get("spreadsheetUrl", cfg.get("spreadsheetUrl", ""))).strip(),
                     })
                     write_json(CONFIG_FILE, cfg)
                 return self._send_json(cfg)
@@ -105,6 +138,10 @@ class ExamRequestHandler(http.server.SimpleHTTPRequestHandler):
                     subs = [s for s in subs if s.get("id") != record.get("id")]
                     subs.insert(0, record)
                     write_json(SUBMISSIONS_FILE, subs)
+                    cfg = read_json(CONFIG_FILE, DEFAULT_CONFIG.copy())
+                    sheet_url = str(cfg.get("spreadsheetUrl", "")).strip()
+                if sheet_url:
+                    forward_to_spreadsheet_async(sheet_url, record)
                 return self._send_json({"ok": True, "id": record.get("id")}, status=201)
             except Exception as exc:
                 return self._send_json({"error": str(exc)}, status=400)

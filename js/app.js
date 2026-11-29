@@ -3,6 +3,7 @@
   const STORAGE_SUBMISSIONS_KEY = "sas_lampung_submissions";
   const STORAGE_CONFIG_KEY = "sas_lampung_config";
   const STORAGE_SESSION_KEY = "sas_lampung_active_session";
+  const STORAGE_PENDING_SHEET_KEY = "sas_lampung_pending_sheet_sync";
 
   const state = {
     studentName: "",
@@ -18,7 +19,8 @@
     config: {
       accessCode: window.EXAM_METADATA?.defaultAccessCode || "SASLAMPUNG7",
       durationMinutes: window.EXAM_METADATA?.durationMinutes || 90,
-      showScoreToStudent: true
+      showScoreToStudent: true,
+      spreadsheetUrl: window.EXAM_METADATA?.spreadsheetWebhookUrl || ""
     }
   };
 
@@ -87,6 +89,7 @@
   const resStudentInfo = document.getElementById("resStudentInfo");
   const resCorrectCount = document.getElementById("resCorrectCount");
   const resViolationCount = document.getElementById("resViolationCount");
+  const resSyncStatus = document.getElementById("resSyncStatus");
   const btnBackLogin = document.getElementById("btnBackLogin");
 
   // Initialize Proctor
@@ -143,10 +146,125 @@
     }
   });
 
+  function mergeConfigSafely(target, incoming) {
+    if (!incoming || typeof incoming !== "object") return;
+    if (incoming.accessCode) target.accessCode = incoming.accessCode;
+    if (incoming.durationMinutes) target.durationMinutes = incoming.durationMinutes;
+    if (typeof incoming.showScoreToStudent === "boolean") {
+      target.showScoreToStudent = incoming.showScoreToStudent;
+    }
+    if (incoming.spreadsheetUrl && String(incoming.spreadsheetUrl).trim()) {
+      target.spreadsheetUrl = String(incoming.spreadsheetUrl).trim();
+    }
+  }
+
+  function getActiveSpreadsheetUrl() {
+    return (state.config.spreadsheetUrl || window.EXAM_METADATA?.spreadsheetWebhookUrl || "").trim();
+  }
+
+  function stripSnapshotsForStorage(rec) {
+    return Object.assign({}, rec, {
+      snapshots: (rec.snapshots || []).map((s) => ({ time: s.time, tag: s.tag }))
+    });
+  }
+
+  function saveSubmissionLocally(submissionRecord) {
+    let existing = [];
+    try {
+      existing = JSON.parse(localStorage.getItem(STORAGE_SUBMISSIONS_KEY) || "[]");
+      if (!Array.isArray(existing)) existing = [];
+    } catch (_) {
+      existing = [];
+    }
+    existing = existing.filter((s) => s && s.id !== submissionRecord.id);
+    existing.unshift(submissionRecord);
+
+    try {
+      localStorage.setItem(STORAGE_SUBMISSIONS_KEY, JSON.stringify(existing.slice(0, 150)));
+      return;
+    } catch (_) {}
+
+    // Fallback 1: strip heavy base64 images from older records so answers are never dropped on QuotaExceededError
+    try {
+      const compactOlder = existing.slice(0, 150).map((rec, idx) => (idx < 3 ? rec : stripSnapshotsForStorage(rec)));
+      localStorage.setItem(STORAGE_SUBMISSIONS_KEY, JSON.stringify(compactOlder));
+      return;
+    } catch (_) {}
+
+    // Fallback 2: strip base64 images from all local cache copies (answers, score, & violations stay intact)
+    try {
+      const compactAll = existing.slice(0, 150).map(stripSnapshotsForStorage);
+      localStorage.setItem(STORAGE_SUBMISSIONS_KEY, JSON.stringify(compactAll));
+    } catch (_) {}
+  }
+
+  function queuePendingSheetSync(payload) {
+    try {
+      const queue = JSON.parse(localStorage.getItem(STORAGE_PENDING_SHEET_KEY) || "[]");
+      const list = Array.isArray(queue) ? queue.filter((p) => p && p.id !== payload.id) : [];
+      list.push(payload);
+      localStorage.setItem(STORAGE_PENDING_SHEET_KEY, JSON.stringify(list.slice(-100)));
+    } catch (_) {}
+  }
+
+  async function postPayloadToSpreadsheet(sheetUrl, payload) {
+    try {
+      const res = await fetch(sheetUrl, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload),
+        keepalive: true
+      });
+      if (res.ok) {
+        try {
+          const data = await res.json();
+          if (data && data.ok) return { ok: true, verified: true };
+          return { ok: false, error: data?.error || "Respon Spreadsheet tidak valid" };
+        } catch (_) {
+          return { ok: true, verified: true };
+        }
+      }
+      return { ok: false, error: `HTTP ${res.status}` };
+    } catch (_) {
+      try {
+        await fetch(sheetUrl, {
+          method: "POST",
+          mode: "no-cors",
+          body: JSON.stringify(payload),
+          keepalive: true
+        });
+        return { ok: true, verified: false };
+      } catch (__) {
+        return { ok: false, error: "Gagal menjangkau Google Spreadsheet" };
+      }
+    }
+  }
+
+  async function flushPendingSheetSync() {
+    const sheetUrl = getActiveSpreadsheetUrl();
+    if (!sheetUrl) return;
+    let queue = [];
+    try {
+      queue = JSON.parse(localStorage.getItem(STORAGE_PENDING_SHEET_KEY) || "[]");
+      if (!Array.isArray(queue) || queue.length === 0) return;
+    } catch (_) {
+      return;
+    }
+    const remaining = [];
+    for (const item of queue) {
+      const result = await postPayloadToSpreadsheet(sheetUrl, item);
+      if (!result.ok) remaining.push(item);
+    }
+    try {
+      if (remaining.length === 0) localStorage.removeItem(STORAGE_PENDING_SHEET_KEY);
+      else localStorage.setItem(STORAGE_PENDING_SHEET_KEY, JSON.stringify(remaining));
+    } catch (_) {}
+  }
+
   async function loadConfig() {
     try {
       const localCfg = JSON.parse(localStorage.getItem(STORAGE_CONFIG_KEY) || "null");
-      if (localCfg) Object.assign(state.config, localCfg);
+      mergeConfigSafely(state.config, localCfg);
     } catch (_) {}
 
     // Try fetching live config from local server.py if running
@@ -155,11 +273,32 @@
         const res = await fetch("/api/config", { cache: "no-store" });
         if (res.ok) {
           const serverCfg = await res.json();
-          Object.assign(state.config, serverCfg);
+          mergeConfigSafely(state.config, serverCfg);
           localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(state.config));
         }
       } catch (_) {}
     }
+
+    // Allow teacher-shared link (?sheet=https://script.google.com/...&code=...) to auto-connect students
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const sheetParam = (params.get("sheet") || "").trim();
+      const codeParam = (params.get("code") || "").trim().toUpperCase();
+      let updatedFromUrl = false;
+      if (sheetParam && /^https?:\/\//i.test(sheetParam)) {
+        state.config.spreadsheetUrl = sheetParam;
+        updatedFromUrl = true;
+      }
+      if (codeParam) {
+        state.config.accessCode = codeParam;
+        updatedFromUrl = true;
+      }
+      if (updatedFromUrl) {
+        localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(state.config));
+      }
+    } catch (_) {}
+
+    flushPendingSheetSync();
   }
 
   function showLoginError(msg) {
@@ -536,28 +675,13 @@
       snapshots: proctor.snapshots
     };
 
-    // Save locally
-    try {
-      const existing = JSON.parse(localStorage.getItem(STORAGE_SUBMISSIONS_KEY) || "[]");
-      existing.unshift(submissionRecord);
-      localStorage.setItem(STORAGE_SUBMISSIONS_KEY, JSON.stringify(existing.slice(0, 60)));
-    } catch (_) {}
+    // Save locally with QuotaExceededError protection
+    saveSubmissionLocally(submissionRecord);
 
-    // Sync to server.py if running on HTTP
-    if (location.protocol.startsWith("http")) {
-      try {
-        await fetch("/api/submissions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(submissionRecord)
-        });
-      } catch (_) {}
-    }
-
-    // Release camera after saving
+    // Release camera immediately after capturing final snapshot
     proctor.stopCamera();
 
-    // Show Result Screen
+    // Show Result Screen right away while network sync completes
     examScreen.classList.add("hidden");
     resultScreen.classList.remove("hidden");
 
@@ -585,6 +709,53 @@
         ? `${submissionRecord.answeredCount} / 50 Dijawab`
         : `${correctCount} / 50`;
     resViolationCount.textContent = `${exitViolations.length} / 3`;
+
+    const sheetUrl = getActiveSpreadsheetUrl();
+    if (resSyncStatus) {
+      resSyncStatus.className = "alert-box alert-info";
+      resSyncStatus.innerHTML = sheetUrl
+        ? `<span>⏳</span><span>Menyimpan otomatis seluruh 50 jawaban ke Google Spreadsheet...</span>`
+        : `<span>💾</span><span>Jawaban tersimpan di perangkat lokal &amp; server pengawas.</span>`;
+      resSyncStatus.classList.remove("hidden");
+    }
+
+    // Sync to server.py if running on HTTP
+    let serverSaved = false;
+    if (location.protocol.startsWith("http")) {
+      try {
+        const srvRes = await fetch("/api/submissions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(submissionRecord),
+          keepalive: false
+        });
+        serverSaved = srvRes.ok;
+      } catch (_) {}
+    }
+
+    // Sync automatically to Google Spreadsheet (Apps Script Web App) if configured
+    if (sheetUrl) {
+      const sheetPayload = stripSnapshotsForStorage(submissionRecord);
+      const sheetResult = await postPayloadToSpreadsheet(sheetUrl, sheetPayload);
+      if (!sheetResult.ok) {
+        queuePendingSheetSync(sheetPayload);
+      } else {
+        flushPendingSheetSync();
+      }
+
+      if (resSyncStatus) {
+        if (sheetResult.ok && sheetResult.verified) {
+          resSyncStatus.className = "alert-box alert-success";
+          resSyncStatus.innerHTML = `<span>☁️</span><span><strong>Tersimpan otomatis ke Google Spreadsheet!</strong> Seluruh 50 jawaban &amp; skor sudah tercatat di portal pengawas.</span>`;
+        } else if (sheetResult.ok) {
+          resSyncStatus.className = "alert-box alert-success";
+          resSyncStatus.innerHTML = `<span>☁️</span><span>Jawaban dikirim ke Google Spreadsheet &amp; ${serverSaved ? "server pengawas" : "penyimpanan lokal"}.</span>`;
+        } else {
+          resSyncStatus.className = "alert-box alert-warning";
+          resSyncStatus.innerHTML = `<span>⚠️</span><span>Koneksi Spreadsheet sedang terganggu; jawaban aman tersimpan ${serverSaved ? "di server pengawas" : "di perangkat ini"} dan akan otomatis dikirim ulang saat terhubung.</span>`;
+        }
+      }
+    }
   }
 
   btnBackLogin.addEventListener("click", () => {

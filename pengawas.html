@@ -74,7 +74,14 @@
 
     <!-- Config Card -->
     <div class="card" style="margin-bottom: 22px;">
-      <h2 class="card-title">⚙️ Pengaturan Ujian</h2>
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:14px;">
+        <h2 class="card-title" style="margin:0;">⚙️ Pengaturan Ujian &amp; Koneksi Google Spreadsheet</h2>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" id="btnOpenTutorial" class="btn btn-gold btn-sm">📖 Tutorial Spreadsheet</button>
+          <button type="button" id="btnCopyAppsScript" class="btn btn-outline btn-sm">📋 Salin Kode Apps Script</button>
+        </div>
+      </div>
+
       <form id="configForm" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; align-items: end;">
         <div class="form-group" style="margin:0;">
           <label for="cfgAccessCode">Kode Masuk Ujian</label>
@@ -91,22 +98,36 @@
             <option value="false">Sembunyikan (hanya bukti kirim)</option>
           </select>
         </div>
-        <div style="display:flex; gap:8px;">
-          <button type="submit" class="btn btn-primary" style="flex:1;">💾 Simpan Pengaturan</button>
+        <div class="form-group" style="margin:0; grid-column: 1 / -1;">
+          <label for="cfgSpreadsheetUrl">URL Web App Google Spreadsheet (Apps Script <code>/exec</code>)</label>
+          <input type="url" id="cfgSpreadsheetUrl" class="form-control" placeholder="https://script.google.com/macros/s/AKfycb.../exec" />
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; grid-column: 1 / -1;">
+          <button type="submit" class="btn btn-primary">💾 Simpan Pengaturan</button>
+          <button type="button" id="btnTestSheet" class="btn btn-outline">🔗 Tes Koneksi Spreadsheet</button>
+          <button type="button" id="btnSyncToSheet" class="btn btn-success">☁️ Sinkronkan Data Lokal ke Spreadsheet</button>
+          <button type="button" id="btnCopyStudentLink" class="btn btn-outline">🔗 Salin Link Ujian Siswa</button>
+          <a id="btnOpenSpreadsheet" href="#" target="_blank" rel="noopener" class="btn btn-gold hidden">📊 Buka Google Spreadsheet</a>
         </div>
       </form>
       <div id="cfgSavedMsg" class="alert-box alert-success hidden" style="margin-top: 12px; margin-bottom: 0;">
         <span>✅</span><span>Pengaturan berhasil disimpan!</span>
       </div>
+      <div id="sheetStatusMsg" class="alert-box alert-info hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
     </div>
 
     <!-- Submissions Table -->
     <div class="card" style="margin-bottom: 22px;">
       <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:14px;">
-        <h2 class="card-title" style="margin:0;">📊 Hasil Ujian &amp; Rekaman Anti-Curang</h2>
+        <div>
+          <h2 class="card-title" style="margin:0;">📊 Hasil Ujian &amp; Rekaman Anti-Curang</h2>
+          <p id="syncSourceInfo" style="font-size: 0.8rem; color: var(--slate-500); margin-top: 2px;">
+            Auto-sinkronisasi aktif setiap 15 detik (Lokal + Server + Google Spreadsheet).
+          </p>
+        </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" id="btnExportCsv" class="btn btn-success btn-sm">📥 Unduh CSV (Excel)</button>
-          <button type="button" id="btnClearData" class="btn btn-danger btn-sm">🗑️ Hapus Semua Data</button>
+          <button type="button" id="btnClearData" class="btn btn-danger btn-sm">🗑️ Hapus Data Lokal</button>
         </div>
       </div>
 
@@ -156,13 +177,54 @@
         <h4 style="color: var(--primary); margin-bottom: 8px;">🚨 Riwayat Pelanggaran &amp; Aktivitas</h4>
         <div id="detailLogs" style="margin-bottom: 18px;"></div>
 
+        <h4 style="color: var(--primary); margin-bottom: 8px;">📝 Rincian 50 Jawaban Siswa</h4>
+        <div id="detailAnswers" style="margin-bottom: 18px;"></div>
+
         <h4 style="color: var(--primary); margin-bottom: 8px;">📷 Tangkapan Kamera Pengawas</h4>
         <div id="detailSnapshots" class="snap-grid"></div>
       </div>
     </div>
   </div>
 
-  <script src="js/questions.js?v=2"></script>
-  <script src="js/pengawas.js?v=2"></script>
+  <!-- Tutorial Spreadsheet Modal -->
+  <div id="tutorialModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width: 720px; max-height: 90vh; display: flex; flex-direction: column;">
+      <div style="background: var(--primary); color: #fff; padding: 16px 22px; display:flex; justify-content:space-between; align-items:center;">
+        <div>
+          <h3 style="font-size: 1.15rem; font-weight: 800;">📖 Tutorial Menyambungkan Google Spreadsheet</h3>
+          <p style="font-size: 0.84rem; opacity: 0.9;">Agar semua jawaban &amp; nilai siswa dari berbagai perangkat otomatis masuk ke 1 Spreadsheet</p>
+        </div>
+        <button type="button" id="btnCloseTutorial" class="btn btn-sm" style="background: rgba(255,255,255,0.2); color:#fff;">✕ Tutup</button>
+      </div>
+      <div class="modal-body" style="overflow-y: auto; font-size: 0.92rem; color: var(--slate-700); display:flex; flex-direction:column; gap:12px;">
+        <div class="alert-box alert-info" style="margin:0;">
+          <span>💡</span>
+          <span>Langkah ini cukup dilakukan <strong>1 kali saja</strong> oleh guru menggunakan akun Google.</span>
+        </div>
+        <ol style="padding-left: 20px; display:flex; flex-direction:column; gap:8px;">
+          <li><strong>Buat Google Spreadsheet Baru:</strong> Buka <code>sheets.new</code> di browser dan beri nama, misalnya <em>Rekap SAS Bahasa Lampung Kelas 7</em>.</li>
+          <li><strong>Buka Apps Script:</strong> Di Spreadsheet, klik menu <strong>Ekstensi → Apps Script</strong>, lalu hapus semua kode bawaan.</li>
+          <li><strong>Tempel Kode Script:</strong> Klik tombol <strong>📋 Salin Kode Apps Script</strong> (atau buka file <code>google-apps-script/Code.gs</code>), tempel ke editor Apps Script, lalu tekan <strong>Simpan (Ctrl/Cmd + S)</strong>.</li>
+          <li><strong>Deploy sebagai Web App:</strong> Klik <strong>Terapkan (Deploy) → Deployment baru → Aplikasi web</strong>.
+            <ul style="padding-left: 18px; margin-top: 4px;">
+              <li><em>Jalankan sebagai (Execute as):</em> <strong>Saya (Me)</strong></li>
+              <li><em>Yang memiliki akses (Who has access):</em> <strong>Siapa saja (Anyone)</strong></li>
+            </ul>
+          </li>
+          <li><strong>Izinkan &amp; Salin URL:</strong> Klik <strong>Terapkan</strong>, selesaikan izin Google (<em>Tinjau izin → Lanjutan → Buka ... → Izinkan</em>), lalu salin URL Web App yang berakhiran <code>/exec</code> (bukan <code>/dev</code>).</li>
+          <li><strong>Pasang ke Portal Pengawas:</strong> Tempel URL <code>/exec</code> pada kolom <strong>URL Web App Google Spreadsheet</strong> di Panel Pengawas, klik <strong>Simpan Pengaturan</strong>, lalu klik <strong>Tes Koneksi Spreadsheet</strong>.</li>
+          <li><strong>Hubungkan Perangkat Siswa:</strong>
+            <ul style="padding-left: 18px; margin-top: 4px;">
+              <li><strong>Jika lewat server lokal / Wi-Fi sekolah (<code>server.py</code>):</strong> Siswa cukup buka alamat server lokal, pengaturan Spreadsheet otomatis ikut terbaca.</li>
+              <li><strong>Jika lewat GitHub Pages / banyak HP berbeda:</strong> Klik tombol <strong>🔗 Salin Link Ujian Siswa</strong> di Panel Pengawas lalu bagikan link tersebut ke siswa, <em>atau</em> tempel URL <code>/exec</code> ke <code>spreadsheetWebhookUrl</code> di file <code>js/questions.js</code> lalu push ke GitHub (panduan lengkap ada di <code>TUTORIAL_SPREADSHEET.md</code>).</li>
+            </ul>
+          </li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/questions.js?v=4"></script>
+  <script src="js/pengawas.js?v=4"></script>
 </body>
 </html>

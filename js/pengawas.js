@@ -6,6 +6,9 @@
   const PROCTOR_PIN_HASH = "7ecd877ee832f0dd6af73c1b9066cf494b2e3aec33bdaeaee040f7570d5d5039";
 
   let submissions = [];
+  let activeSpreadsheetUrl = window.EXAM_METADATA?.spreadsheetWebhookUrl || "";
+  let refreshTimer = null;
+  let autoSyncInProgress = false;
 
   const pinGate = document.getElementById("pinGate");
   const dashboardContent = document.getElementById("dashboardContent");
@@ -19,12 +22,23 @@
   const kpiAvg = document.getElementById("kpiAvg");
   const kpiAuto = document.getElementById("kpiAuto");
   const submissionsBody = document.getElementById("submissionsBody");
+  const syncSourceInfo = document.getElementById("syncSourceInfo");
 
   const configForm = document.getElementById("configForm");
   const cfgAccessCode = document.getElementById("cfgAccessCode");
   const cfgDuration = document.getElementById("cfgDuration");
   const cfgShowScore = document.getElementById("cfgShowScore");
+  const cfgSpreadsheetUrl = document.getElementById("cfgSpreadsheetUrl");
   const cfgSavedMsg = document.getElementById("cfgSavedMsg");
+  const sheetStatusMsg = document.getElementById("sheetStatusMsg");
+  const btnTestSheet = document.getElementById("btnTestSheet");
+  const btnSyncToSheet = document.getElementById("btnSyncToSheet");
+  const btnCopyStudentLink = document.getElementById("btnCopyStudentLink");
+  const btnOpenSpreadsheet = document.getElementById("btnOpenSpreadsheet");
+  const btnCopyAppsScript = document.getElementById("btnCopyAppsScript");
+  const btnOpenTutorial = document.getElementById("btnOpenTutorial");
+  const tutorialModal = document.getElementById("tutorialModal");
+  const btnCloseTutorial = document.getElementById("btnCloseTutorial");
 
   const btnRefreshData = document.getElementById("btnRefreshData");
   const btnExportCsv = document.getElementById("btnExportCsv");
@@ -36,38 +50,74 @@
   const detailTitle = document.getElementById("detailTitle");
   const detailSubtitle = document.getElementById("detailSubtitle");
   const detailLogs = document.getElementById("detailLogs");
+  const detailAnswers = document.getElementById("detailAnswers");
   const detailSnapshots = document.getElementById("detailSnapshots");
   const btnCloseDetail = document.getElementById("btnCloseDetail");
+
+  function showSheetStatus(type, msg) {
+    sheetStatusMsg.className = `alert-box alert-${type}`;
+    sheetStatusMsg.innerHTML = `<span>${type === "success" ? "✅" : type === "danger" ? "❌" : "ℹ️"}</span><span>${escapeHtml(msg)}</span>`;
+    sheetStatusMsg.classList.remove("hidden");
+  }
+
+  function getSpreadsheetUrl() {
+    return (cfgSpreadsheetUrl.value || activeSpreadsheetUrl || window.EXAM_METADATA?.spreadsheetWebhookUrl || "").trim();
+  }
+
+  function updateOpenSpreadsheetLink(sheetWebUrl) {
+    if (!btnOpenSpreadsheet) return;
+    if (sheetWebUrl && /^https?:\/\//i.test(sheetWebUrl)) {
+      btnOpenSpreadsheet.href = sheetWebUrl;
+      btnOpenSpreadsheet.classList.remove("hidden");
+    }
+  }
+
+  function mergeConfigSafely(target, incoming) {
+    if (!incoming || typeof incoming !== "object") return;
+    if (incoming.accessCode) target.accessCode = incoming.accessCode;
+    if (incoming.durationMinutes) target.durationMinutes = incoming.durationMinutes;
+    if (typeof incoming.showScoreToStudent === "boolean") {
+      target.showScoreToStudent = incoming.showScoreToStudent;
+    }
+    if (incoming.spreadsheetUrl && String(incoming.spreadsheetUrl).trim()) {
+      target.spreadsheetUrl = String(incoming.spreadsheetUrl).trim();
+    }
+  }
 
   async function loadConfig() {
     let cfg = {
       accessCode: window.EXAM_METADATA?.defaultAccessCode || "SASLAMPUNG7",
       durationMinutes: window.EXAM_METADATA?.durationMinutes || 90,
-      showScoreToStudent: true
+      showScoreToStudent: true,
+      spreadsheetUrl: window.EXAM_METADATA?.spreadsheetWebhookUrl || ""
     };
     try {
       const local = JSON.parse(localStorage.getItem(STORAGE_CONFIG_KEY) || "null");
-      if (local) Object.assign(cfg, local);
+      mergeConfigSafely(cfg, local);
     } catch (_) {}
 
     if (location.protocol.startsWith("http")) {
       try {
         const res = await fetch("/api/config", { cache: "no-store" });
-        if (res.ok) Object.assign(cfg, await res.json());
+        if (res.ok) mergeConfigSafely(cfg, await res.json());
       } catch (_) {}
     }
 
+    activeSpreadsheetUrl = (cfg.spreadsheetUrl || window.EXAM_METADATA?.spreadsheetWebhookUrl || "").trim();
     cfgAccessCode.value = cfg.accessCode;
     cfgDuration.value = cfg.durationMinutes;
     cfgShowScore.value = String(cfg.showScoreToStudent !== false);
+    cfgSpreadsheetUrl.value = activeSpreadsheetUrl;
   }
 
   configForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    activeSpreadsheetUrl = cfgSpreadsheetUrl.value.trim();
     const cfg = {
       accessCode: cfgAccessCode.value.trim().toUpperCase() || "SASLAMPUNG7",
       durationMinutes: Math.max(5, parseInt(cfgDuration.value, 10) || 90),
-      showScoreToStudent: cfgShowScore.value === "true"
+      showScoreToStudent: cfgShowScore.value === "true",
+      spreadsheetUrl: activeSpreadsheetUrl
     };
     localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(cfg));
     if (location.protocol.startsWith("http")) {
@@ -81,14 +131,88 @@
     }
     cfgSavedMsg.classList.remove("hidden");
     setTimeout(() => cfgSavedMsg.classList.add("hidden"), 2500);
+    loadSubmissions();
   });
+
+  function mergeRecord(existing, incoming) {
+    if (!existing) return incoming;
+    return Object.assign({}, existing, incoming, {
+      snapshots:
+        Array.isArray(existing.snapshots) && existing.snapshots.length > 0
+          ? existing.snapshots
+          : incoming.snapshots || [],
+      violations:
+        Array.isArray(existing.violations) && existing.violations.length >= (incoming.violations || []).length
+          ? existing.violations
+          : incoming.violations || [],
+      answers:
+        existing.answers && Object.keys(existing.answers).length >= Object.keys(incoming.answers || {}).length
+          ? existing.answers
+          : incoming.answers || {}
+    });
+  }
+
+  function stripSnapshotsForSheet(rec) {
+    return Object.assign({}, rec, {
+      snapshots: (rec.snapshots || []).map((snap) => ({ time: snap.time, tag: snap.tag }))
+    });
+  }
+
+  function validateSpreadsheetUrl(url) {
+    if (!url) return "Masukkan URL Web App Google Spreadsheet (/exec) terlebih dahulu.";
+    if (!/^https?:\/\//i.test(url)) return "URL Spreadsheet harus diawali https://";
+    if (url.includes("/dev")) {
+      return "URL masih berakhiran /dev (mode uji). Gunakan URL deployment yang berakhiran /exec.";
+    }
+    return null;
+  }
+
+  async function pushRecordsToSheet(url, records) {
+    if (!url || !records || records.length === 0) return 0;
+    const payloads = records.map(stripSnapshotsForSheet);
+    // Try batch sync first (supported by updated Code.gs)
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ action: "syncBatch", submissions: payloads })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.ok && typeof data.synced === "number") {
+          return data.synced;
+        }
+      }
+    } catch (_) {}
+
+    // Fallback to one-by-one sync
+    let sent = 0;
+    for (const payload of payloads) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (!data || data.ok) sent++;
+        }
+      } catch (_) {}
+    }
+    return sent;
+  }
 
   async function loadSubmissions() {
     const mergedMap = new Map();
+    const sources = ["Lokal"];
+
     try {
       const localList = JSON.parse(localStorage.getItem(STORAGE_SUBMISSIONS_KEY) || "[]");
       if (Array.isArray(localList)) {
-        localList.forEach((s) => mergedMap.set(s.id, s));
+        localList.forEach((s) => {
+          if (s && s.id) mergedMap.set(s.id, mergeRecord(mergedMap.get(s.id), s));
+        });
       }
     } catch (_) {}
 
@@ -96,12 +220,69 @@
       try {
         const res = await fetch("/api/submissions", { cache: "no-store" });
         if (res.ok) {
+          sources.push("Server Lokal");
           const serverList = await res.json();
           if (Array.isArray(serverList)) {
-            serverList.forEach((s) => mergedMap.set(s.id, s));
+            serverList.forEach((s) => {
+              if (s && s.id) mergedMap.set(s.id, mergeRecord(mergedMap.get(s.id), s));
+            });
           }
         }
       } catch (_) {}
+    }
+
+    const sheetUrl = getSpreadsheetUrl();
+    const sheetIds = new Set();
+    let sheetReadSuccess = false;
+
+    if (sheetUrl) {
+      try {
+        const sep = sheetUrl.includes("?") ? "&" : "?";
+        const res = await fetch(`${sheetUrl}${sep}action=list&_t=${Date.now()}`, { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.ok && Array.isArray(data.submissions)) {
+            sheetReadSuccess = true;
+            updateOpenSpreadsheetLink(data.spreadsheetUrl);
+            sources.push(`Google Spreadsheet ✓ (${data.submissions.length} data)`);
+            data.submissions.forEach((s) => {
+              if (s && s.id) {
+                sheetIds.add(s.id);
+                mergedMap.set(s.id, mergeRecord(mergedMap.get(s.id), s));
+              }
+            });
+          } else {
+            sources.push(`Google Spreadsheet (error: ${data?.error || "respon tidak valid"})`);
+          }
+        } else {
+          sources.push(`Google Spreadsheet (HTTP ${res.status})`);
+        }
+      } catch (_) {
+        sources.push("Google Spreadsheet (gagal baca — cek deploy 'Anyone' & URL /exec)");
+      }
+    }
+
+    // Automatically push any local/server submissions that are not yet in Google Spreadsheet
+    if (sheetReadSuccess && !autoSyncInProgress) {
+      const unsynced = Array.from(mergedMap.values()).filter((s) => s && s.id && !sheetIds.has(s.id));
+      if (unsynced.length > 0) {
+        autoSyncInProgress = true;
+        try {
+          const syncedCount = await pushRecordsToSheet(sheetUrl, unsynced);
+          if (syncedCount > 0) {
+            unsynced.forEach((s) => {
+              s.fromSpreadsheet = true;
+            });
+            sources.push(`Auto-simpan ${syncedCount} data baru ke Spreadsheet ✓`);
+          }
+        } finally {
+          autoSyncInProgress = false;
+        }
+      }
+    }
+
+    if (syncSourceInfo) {
+      syncSourceInfo.textContent = `Sumber aktif: ${sources.join(" + ")} • Pembaruan otomatis tiap 15 detik (${new Date().toLocaleTimeString("id-ID")})`;
     }
 
     submissions = Array.from(mergedMap.values()).sort(
@@ -144,6 +325,7 @@
         timeStyle: "medium"
       });
 
+      const snapLabelCount = (s.snapshots && s.snapshots.length) || s.snapshotCountFromSheet || 0;
       tr.innerHTML = `
         <td>${idx + 1}</td>
         <td><strong>${escapeHtml(s.studentName)}</strong></td>
@@ -153,7 +335,7 @@
         <td>${vBadge}</td>
         <td>${statusBadge}</td>
         <td>${timeStr}</td>
-        <td><button type="button" class="btn btn-outline btn-sm btn-detail">📷 Foto (${(s.snapshots || []).length}) &amp; Log</button></td>
+        <td><button type="button" class="btn btn-outline btn-sm btn-detail">📋 Jawaban, Foto (${snapLabelCount}) &amp; Log</button></td>
       `;
       tr.querySelector(".btn-detail").addEventListener("click", () => openDetailModal(s));
       submissionsBody.appendChild(tr);
@@ -182,9 +364,22 @@
       `;
     }
 
+    const answersObj = s.answers || {};
+    const ansGrid = window.EXAM_QUESTIONS.map((q) => {
+      const chosen = answersObj[q.id] || answersObj[String(q.id)] || "-";
+      const ok = chosen === q.answer;
+      const bg = chosen === "-" ? "#f1f5f9" : ok ? "#dcfce7" : "#fee2e2";
+      const fg = chosen === "-" ? "#64748b" : ok ? "#166534" : "#991b1b";
+      return `<div style="padding:5px 7px; border-radius:6px; background:${bg}; color:${fg}; font-size:0.78rem; font-weight:700; text-align:center;">${q.id}: ${escapeHtml(chosen)}</div>`;
+    }).join("");
+    detailAnswers.innerHTML = `<div style="display:grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap:6px;">${ansGrid}</div>`;
+
     const snaps = s.snapshots || [];
     if (snaps.length === 0) {
-      detailSnapshots.innerHTML = `<p style="color: var(--slate-500); font-size: 0.9rem;">Tidak ada tangkapan kamera tersimpan.</p>`;
+      const msg = s.snapshotCountFromSheet
+        ? `Tersimpan ${s.snapshotCountFromSheet} foto di sesi awal perangkat siswa (Spreadsheet hanya menyimpan ringkasan & 50 jawaban).`
+        : "Tidak ada tangkapan kamera tersimpan.";
+      detailSnapshots.innerHTML = `<p style="color: var(--slate-500); font-size: 0.9rem;">${msg}</p>`;
     } else {
       detailSnapshots.innerHTML = snaps
         .map(
@@ -220,18 +415,27 @@
       "Alasan Submit",
       "Waktu Selesai"
     ];
-    const rows = submissions.map((s, i) => [
-      i + 1,
-      `"${(s.studentName || "").replace(/"/g, '""')}"`,
-      `"${(s.studentClass || "").replace(/"/g, '""')}"`,
-      s.score,
-      s.correctCount,
-      s.answeredCount,
-      s.exitViolationCount || 0,
-      s.autoSubmitted ? "Ya" : "Tidak",
-      `"${(s.submitReason || "").replace(/"/g, '""')}"`,
-      `"${new Date(s.submittedAt).toLocaleString("id-ID")}"`
-    ]);
+    for (let qn = 1; qn <= 50; qn++) headers.push(`No.${qn}`);
+
+    const rows = submissions.map((s, i) => {
+      const ans = s.answers || {};
+      const baseRow = [
+        i + 1,
+        `"${(s.studentName || "").replace(/"/g, '""')}"`,
+        `"${(s.studentClass || "").replace(/"/g, '""')}"`,
+        s.score,
+        s.correctCount,
+        s.answeredCount,
+        s.exitViolationCount || 0,
+        s.autoSubmitted ? "Ya" : "Tidak",
+        `"${(s.submitReason || "").replace(/"/g, '""')}"`,
+        `"${new Date(s.submittedAt).toLocaleString("id-ID")}"`
+      ];
+      for (let qn = 1; qn <= 50; qn++) {
+        baseRow.push(ans[qn] || ans[String(qn)] || "-");
+      }
+      return baseRow;
+    });
     const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -243,15 +447,20 @@
   });
 
   btnClearData.addEventListener("click", async () => {
-    if (!confirm("Yakin ingin menghapus seluruh data hasil ujian peserta?")) return;
+    if (
+      !confirm(
+        "Hapus data hasil ujian di penyimpanan lokal & server lokal? (Data yang sudah tersimpan di Google Spreadsheet tetap aman)"
+      )
+    ) {
+      return;
+    }
     localStorage.removeItem(STORAGE_SUBMISSIONS_KEY);
     if (location.protocol.startsWith("http")) {
       try {
         await fetch("/api/submissions", { method: "DELETE" });
       } catch (_) {}
     }
-    submissions = [];
-    renderSubmissions();
+    loadSubmissions();
   });
 
   // Render Question Bank Preview
@@ -382,17 +591,116 @@
     return sha256Hex(pin) === PROCTOR_PIN_HASH;
   }
 
+  btnOpenTutorial.addEventListener("click", () => tutorialModal.classList.remove("hidden"));
+  btnCloseTutorial.addEventListener("click", () => tutorialModal.classList.add("hidden"));
+
+  btnCopyAppsScript.addEventListener("click", async () => {
+    try {
+      const res = await fetch("google-apps-script/Code.gs", { cache: "no-store" });
+      if (!res.ok) throw new Error("Gagal membaca Code.gs");
+      const codeText = await res.text();
+      await navigator.clipboard.writeText(codeText);
+      showSheetStatus("success", "Kode Google Apps Script (Code.gs) berhasil disalin ke clipboard! Silakan tempel di Ekstensi → Apps Script.");
+    } catch (_) {
+      showSheetStatus("info", "Silakan buka file google-apps-script/Code.gs di folder aplikasi dan salin seluruh isinya.");
+    }
+  });
+
+  btnTestSheet.addEventListener("click", async () => {
+    const url = getSpreadsheetUrl();
+    const errMsg = validateSpreadsheetUrl(url);
+    if (errMsg) {
+      showSheetStatus("danger", errMsg);
+      return;
+    }
+    showSheetStatus("info", "Menguji koneksi ke Google Spreadsheet...");
+    try {
+      const sep = url.includes("?") ? "&" : "?";
+      const res = await fetch(`${url}${sep}action=ping&_t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data && data.ok) {
+        updateOpenSpreadsheetLink(data.spreadsheetUrl);
+        const sheetNameInfo = data.spreadsheetName ? ` (${data.spreadsheetName})` : "";
+        showSheetStatus("success", `${data.message || "Koneksi Google Spreadsheet berhasil!"}${sheetNameInfo}`);
+      } else {
+        showSheetStatus("danger", data?.error || "Respon Spreadsheet tidak valid.");
+      }
+    } catch (err) {
+      showSheetStatus("danger", "Gagal terhubung. Pastikan URL berakhiran /exec dan akses deployment diatur ke 'Siapa saja (Anyone)'.");
+    }
+  });
+
+  btnSyncToSheet.addEventListener("click", async () => {
+    const url = getSpreadsheetUrl();
+    const errMsg = validateSpreadsheetUrl(url);
+    if (errMsg) {
+      showSheetStatus("danger", errMsg);
+      return;
+    }
+    const localSubs = submissions.filter((s) => !s.fromSpreadsheet);
+    if (localSubs.length === 0) {
+      showSheetStatus("info", "Semua data yang ada sudah tersimpan di Google Spreadsheet.");
+      return;
+    }
+    showSheetStatus("info", `Mengirim ${localSubs.length} data peserta ke Google Spreadsheet...`);
+    const sent = await pushRecordsToSheet(url, localSubs);
+    if (sent > 0) {
+      showSheetStatus("success", `Selesai! ${sent} dari ${localSubs.length} data peserta berhasil dikirim ke Google Spreadsheet.`);
+    } else {
+      showSheetStatus("danger", "Gagal mengirim ke Spreadsheet. Periksa koneksi internet dan izin deployment 'Siapa saja (Anyone)'.");
+    }
+    loadSubmissions();
+  });
+
+  if (btnCopyStudentLink) {
+    btnCopyStudentLink.addEventListener("click", async () => {
+      const url = getSpreadsheetUrl();
+      const errMsg = validateSpreadsheetUrl(url);
+      if (errMsg) {
+        showSheetStatus("danger", errMsg);
+        return;
+      }
+      if (!location.protocol.startsWith("http")) {
+        showSheetStatus(
+          "info",
+          "Anda membuka file langsung dari folder (file://). Untuk dibagikan ke HP/laptop siswa, jalankan server.py (Wi-Fi lokal) atau unggah ke GitHub Pages dan isi spreadsheetWebhookUrl di js/questions.js."
+        );
+        return;
+      }
+      const studentUrl = new URL("index.html", window.location.href);
+      studentUrl.searchParams.set("sheet", url);
+      const codeVal = (cfgAccessCode.value || "").trim().toUpperCase();
+      if (codeVal) studentUrl.searchParams.set("code", codeVal);
+
+      try {
+        await navigator.clipboard.writeText(studentUrl.toString());
+        showSheetStatus(
+          "success",
+          "Link ujian siswa (sudah terhubung otomatis ke Google Spreadsheet & kode masuk) berhasil disalin! Bagikan link ini ke peserta didik."
+        );
+      } catch (_) {
+        showSheetStatus("info", `Salin link ujian siswa berikut: ${studentUrl.toString()}`);
+      }
+    });
+  }
+
   function unlockDashboard() {
     sessionStorage.setItem(SESSION_AUTH_KEY, "1");
     pinGate.classList.add("hidden");
     dashboardContent.classList.remove("hidden");
     pinError.classList.add("hidden");
-    loadConfig();
-    loadSubmissions();
+    loadConfig().then(() => loadSubmissions());
+    if (refreshTimer) clearInterval(refreshTimer);
+    refreshTimer = window.setInterval(loadSubmissions, 15000);
   }
 
   function lockDashboard() {
     sessionStorage.removeItem(SESSION_AUTH_KEY);
+    if (refreshTimer) {
+      clearInterval(refreshTimer);
+      refreshTimer = null;
+    }
     dashboardContent.classList.add("hidden");
     pinGate.classList.remove("hidden");
     pinForm.reset();

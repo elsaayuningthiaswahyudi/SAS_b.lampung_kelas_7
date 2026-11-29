@@ -10,7 +10,9 @@ window.EXAM_METADATA = {
   totalQuestions: 50,
   durationMinutes: 90,
   defaultAccessCode: "SASLAMPUNG7",
-  maxViolations: 3
+  maxViolations: 3,
+  // Opsional: tempelkan URL Web App Google Apps Script (/exec) di sini jika ujian diakses dari banyak perangkat/GitHub Pages
+  spreadsheetWebhookUrl: ""
 };
 
 window.EXAM_PASSAGES = {
