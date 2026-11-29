@@ -26,7 +26,7 @@ DEFAULT_CONFIG = {
     "accessCode": "SASLAMPUNG7",
     "durationMinutes": 90,
     "showScoreToStudent": True,
-    "spreadsheetUrl": "",
+    "spreadsheetUrl": "https://script.google.com/macros/s/AKfycbxq9ZqqpW9A6xwsRVtn3IPJwV5iXpGMeHkO-L87ikAVnxJ8uZz4TfzyKecdaKUmv50L/exec",
 }
 
 

@@ -212,8 +212,7 @@
       const res = await fetch(sheetUrl, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(payload),
-        keepalive: true
+        body: JSON.stringify(payload)
       });
       if (res.ok) {
         try {
@@ -230,8 +229,7 @@
         await fetch(sheetUrl, {
           method: "POST",
           mode: "no-cors",
-          body: JSON.stringify(payload),
-          keepalive: true
+          body: JSON.stringify(payload)
         });
         return { ok: true, verified: false };
       } catch (__) {

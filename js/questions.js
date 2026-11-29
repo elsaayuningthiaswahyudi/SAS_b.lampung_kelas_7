@@ -12,7 +12,7 @@ window.EXAM_METADATA = {
   defaultAccessCode: "SASLAMPUNG7",
   maxViolations: 3,
   // Opsional: tempelkan URL Web App Google Apps Script (/exec) di sini jika ujian diakses dari banyak perangkat/GitHub Pages
-  spreadsheetWebhookUrl: ""
+  spreadsheetWebhookUrl: "https://script.google.com/macros/s/AKfycbxq9ZqqpW9A6xwsRVtn3IPJwV5iXpGMeHkO-L87ikAVnxJ8uZz4TfzyKecdaKUmv50L/exec"
 };
 
 window.EXAM_PASSAGES = {

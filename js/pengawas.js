@@ -131,6 +131,16 @@
     }
     cfgSavedMsg.classList.remove("hidden");
     setTimeout(() => cfgSavedMsg.classList.add("hidden"), 2500);
+    if (
+      activeSpreadsheetUrl &&
+      location.hostname.endsWith("github.io") &&
+      !(window.EXAM_METADATA?.spreadsheetWebhookUrl || "").trim()
+    ) {
+      showSheetStatus(
+        "info",
+        "Pengaturan tersimpan di browser ini. Karena berjalan di GitHub Pages, bagikan ujian ke siswa lewat tombol '🔗 Salin Link Ujian Siswa' ATAU isi spreadsheetWebhookUrl di js/questions.js lalu push ke GitHub."
+      );
+    }
     loadSubmissions();
   });
 
